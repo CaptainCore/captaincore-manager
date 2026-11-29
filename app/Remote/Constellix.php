@@ -15,6 +15,14 @@ if ( ! defined( 'ABSPATH' ) ) {
 class Constellix {
 
     /**
+     * Constellix answers an expired or invalid API key with the same
+     * 500 {"message":"Server Error"} as a real outage (checked 2026-11-29,
+     * after the account key expired and every call failed that way), so a
+     * 500 always points the operator at the key as well.
+     */
+    const KEY_HINT = 'Constellix returns this same 500 for an expired or invalid API key: check its expiry at manage.constellix.com, Manage Profile, API Keys.';
+
+    /**
      * Endpoints are built by interpolating ids into an API path, and several
      * of those ids arrive from request input. A value carrying path or query
      * syntax would steer the request at a different tenant's zone while still
@@ -70,7 +78,7 @@ class Constellix {
             $errors = [ "HTTP $status" ];
         }
         if ( $status >= 500 || $status === 429 ) {
-            error_log( "CaptainCore: Constellix $method $endpoint returned HTTP $status: " . wp_json_encode( $errors ) );
+            error_log( "CaptainCore: Constellix $method $endpoint returned HTTP $status: " . wp_json_encode( $errors ) . ( $status === 500 ? ' ' . self::KEY_HINT : '' ) );
         }
         return self::failure( $status, $errors );
     }
@@ -118,7 +126,7 @@ class Constellix {
      */
     public static function user_message( $response, $action ) {
         if ( ! is_object( $response ) || ! empty( $response->unavailable ) ) {
-            return "Our DNS provider (Constellix) is not responding right now, so we could not $action. "
+            return "We could not reach our DNS provider (Constellix), so we could not $action. "
                 . "Your existing DNS records are unaffected and still resolving. Please try again in a few minutes.";
         }
         $detail = self::error_text( $response );

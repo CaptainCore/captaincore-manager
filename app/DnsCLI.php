@@ -354,7 +354,7 @@ class DnsCLI {
 		$detail = Remote\Constellix::error_text( $response );
 		if ( ! is_object( $response ) || ! empty( $response->unavailable ) ) {
 			$code = ( $status ? "HTTP $status" : 'no connection' ) . ( $detail ? ": $detail" : '' );
-			\WP_CLI::error( "Constellix API unavailable ($code), could not $what. Live DNS is served by the nameservers and is unaffected." );
+			\WP_CLI::error( "Constellix API unavailable ($code), could not $what. Live DNS is served by the nameservers and is unaffected." . ( $status === 500 ? ' ' . Remote\Constellix::KEY_HINT : '' ) );
 		}
 		\WP_CLI::error( "Failed to $what: $detail" );
 	}
