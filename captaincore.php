@@ -5838,6 +5838,22 @@ function captaincore_domain_update_site_link_func( WP_REST_Request $request ) {
     return new WP_REST_Response( [ 'message' => 'Domain billing account updated successfully.' ], 200 );
 }
 
+/**
+ * A WP_Error for a failed Constellix call, with a message the panel can show
+ * as is: 503 for an outage on their side, 400 when they rejected the request.
+ *
+ * @param mixed  $response A failure from CaptainCore\Remote\Constellix.
+ * @param string $action   What was attempted, e.g. "save the DNS record".
+ */
+function captaincore_constellix_rest_error( $response, $action ) {
+	$status = CaptainCore\Remote\Constellix::rest_status( $response );
+	return new WP_Error(
+		$status === 503 ? 'constellix_unavailable' : 'constellix_error',
+		CaptainCore\Remote\Constellix::user_message( $response, $action ),
+		[ 'status' => $status, 'details' => is_object( $response ) ? ( $response->errors ?? [] ) : [] ]
+	);
+}
+
 function captaincore_dns_func( $request ) {
 	$domain_id = $request['id'];
 	$verify    = ( new CaptainCore\Domains )->verify( $domain_id );
@@ -5855,17 +5871,24 @@ function captaincore_dns_func( $request ) {
 	// endpoint_is_safe() guard rejects any endpoint containing "?".
 	$records = CaptainCore\Remote\Constellix::get( "domains/$remote_id/records", [ "perPage" => 100 ] );
 
-	// Check for errors from Constellix
-	if ( ! empty( $records->errors ) ) {
-		return new WP_Error( 'constellix_error', 'Error fetching DNS records.', [ 'status' => 500, 'details' => $records->errors ] );
+	// An outage must not read as an empty zone: before this check caught
+	// 5xx replies the DNS tab showed "no records" while the zone was live.
+	foreach ( [ $records, $domain ] as $response ) {
+		if ( CaptainCore\Remote\Constellix::is_error( $response ) ) {
+			return captaincore_constellix_rest_error( $response, 'load DNS records' );
+		}
 	}
 
-	// Handle pagination if there are more records
+	// Handle pagination if there are more records. A failed later page is an
+	// error too: a partial list would offer the missing records as absent.
 	if ( ! empty( $records->meta->pagination->total ) ) {
 		$steps = ceil( $records->meta->pagination->total / 100 );
 		for ($i = 1; $i < $steps; $i++) {
 			$page = $i + 1;
 			$additional_records = CaptainCore\Remote\Constellix::get( "domains/$remote_id/records", [ "page" => $page, "perPage" => 100 ] );
+			if ( CaptainCore\Remote\Constellix::is_error( $additional_records ) ) {
+				return captaincore_constellix_rest_error( $additional_records, 'load DNS records' );
+			}
 			if ( ! empty( $additional_records->data ) ) {
 				$records->data = array_merge($records->data, $additional_records->data);
 			}
@@ -5961,9 +5984,8 @@ function captaincore_create_dns_record( WP_REST_Request $request ) {
     $post_data = captaincore_format_dns_record_for_api( $record_type, $record_name, $record_value, $record_ttl );
     $response  = CaptainCore\Remote\Constellix::post( "domains/$remote_id/records", $post_data );
 
-    if ( ! empty( $response->errors ) ) {
-        $errors = is_object( $response->errors ) ? (array) $response->errors : $response->errors;
-        return new WP_Error( 'constellix_error', 'Failed to create DNS record.', [ 'status' => 400, 'details' => $errors ] );
+    if ( CaptainCore\Remote\Constellix::is_error( $response ) ) {
+        return captaincore_constellix_rest_error( $response, 'add the DNS record' );
     }
 
     return new WP_REST_Response( $response, 201 );
@@ -5987,9 +6009,8 @@ function captaincore_update_dns_record( WP_REST_Request $request ) {
     $post_data = captaincore_format_dns_record_for_api( $record_type, $record_name, $record_value, $record_ttl );
     $response  = CaptainCore\Remote\Constellix::put( "domains/$remote_id/records/$record_id", $post_data );
 
-    if ( ! empty( $response->errors ) ) {
-        $errors = is_object( $response->errors ) ? (array) $response->errors : $response->errors;
-        return new WP_Error( 'constellix_error', 'Failed to update DNS record.', [ 'status' => 400, 'details' => $errors ] );
+    if ( CaptainCore\Remote\Constellix::is_error( $response ) ) {
+        return captaincore_constellix_rest_error( $response, 'save the DNS record' );
     }
 
     return new WP_REST_Response( $response, 200 );
@@ -6008,8 +6029,8 @@ function captaincore_delete_dns_record( WP_REST_Request $request ) {
 
     $response = CaptainCore\Remote\Constellix::delete( "domains/$remote_id/records/$record_id" );
 
-    if ( ! empty( $response->errors ) ) {
-        return new WP_Error( 'constellix_error', 'Failed to delete DNS record.', [ 'status' => 400, 'details' => $response->errors ] );
+    if ( CaptainCore\Remote\Constellix::is_error( $response ) ) {
+        return captaincore_constellix_rest_error( $response, 'delete the DNS record' );
     }
 
     return new WP_REST_Response( [ 'message' => 'Record deleted successfully.' ], 200 );

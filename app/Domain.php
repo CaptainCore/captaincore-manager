@@ -94,7 +94,10 @@ class Domain {
 			$constellix_all_domains = Remote\Constellix::get( 'domains' );
 
 			// Save the API response so we don't have to call again until tomorrow.
-			set_transient( 'constellix_all_domains', $constellix_all_domains, HOUR_IN_SECONDS );
+			// Never cache a failure: an outage would stick for the hour.
+			if ( ! Remote\Constellix::is_error( $constellix_all_domains ) ) {
+				set_transient( 'constellix_all_domains', $constellix_all_domains, HOUR_IN_SECONDS );
+			}
 
 		}
 
@@ -1281,15 +1284,31 @@ class Domain {
 
     public static function zone( $domain_id ) {
         $domain      = ( new Domains )->get( $domain_id );
+        if ( empty( $domain->remote_id ) ) {
+            return new \WP_Error( 'no_zone', 'No DNS zone found for this domain.', [ 'status' => 404 ] );
+        }
         $domain_info = Remote\Constellix::get( "domains/$domain->remote_id" );
         // Query args go through the parameters array — endpoint_is_safe()
         // rejects any endpoint containing "?".
         $records     = Remote\Constellix::get( "domains/$domain->remote_id/records", [ "perPage" => 100 ] );
-        $steps       = ceil( $records->meta->pagination->total / 100 );
+        // During a Constellix outage these used to flow on as nulls and the
+        // export fatalled in Factory::Soa(). Stop with a readable error.
+        foreach ( [ $domain_info, $records ] as $response ) {
+            if ( Remote\Constellix::is_error( $response ) ) {
+                return captaincore_constellix_rest_error( $response, 'export the DNS zone' );
+            }
+        }
+        if ( empty( $domain_info->data->soa ) ) {
+            return captaincore_constellix_rest_error( null, 'export the DNS zone' );
+        }
+        $steps       = ceil( ( $records->meta->pagination->total ?? 0 ) / 100 );
         for ($i = 1; $i < $steps; $i++) {
             $page = $i + 1;
             $additional_records = Remote\Constellix::get( "domains/$domain->remote_id/records", [ "page" => $page, "perPage" => 100 ] );
-            $records->data = array_merge($records->data, $additional_records->data);
+            if ( Remote\Constellix::is_error( $additional_records ) ) {
+                return captaincore_constellix_rest_error( $additional_records, 'export the DNS zone' );
+            }
+            $records->data = array_merge( $records->data, $additional_records->data ?? [] );
         }
         $zone        = new \Badcow\DNS\Zone( $domain->name .'.');
         $zone->setDefaultTtl(3600);

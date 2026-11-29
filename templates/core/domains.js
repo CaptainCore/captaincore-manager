@@ -89,7 +89,7 @@ Object.assign(Component.prototype, {
   // quiet: keep the current rows up (no notice, no skeleton), stay silent on
   // failure, and back off whenever edits are staged — checked again when the
   // response lands, since the user may have started editing meanwhile.
-  loadDnsZone(quiet) {
+  loadDnsZone(quiet, keepErr) {
     const dom = this._domain;
     if (!dom) return;
     const blocked = () => dom.dnsLoading || dom.saving || this.dnsHasStaged();
@@ -101,7 +101,7 @@ Object.assign(Component.prototype, {
       dom.dnsLoading = false;
       if (z && z.code === 'no_zone') { dom.noZone = true; this.setState({ dnsRecs: [], dnsDel: [], dnsDirty: false }); return; }
       if (!z || !Array.isArray(z.records)) { if (!quiet) { dom.dnsErr = (z && z.message) || 'Could not load DNS records.'; this.setState({}); } return; }
-      dom.dns = z; dom.noZone = false; dom.dnsErr = '';
+      dom.dns = z; dom.noZone = false; dom.dnsErr = keepErr || '';
       this.setState({ dnsRecs: z.records.map(r => this.dnsRowFromApi(r)), dnsDel: [], dnsDirty: false, dnsEdit: 0 });
     }).catch(() => { if (this._domain === dom && !quiet) { dom.dnsLoading = false; dom.dnsErr = 'Could not load DNS records.'; this.setState({}); } });
   },
@@ -399,9 +399,17 @@ Object.assign(Component.prototype, {
       .then(rs => {
         if (this._domain !== dom) return;
         dom.saving = false;
-        const failed = rs.filter(x => x.status === 'rejected' || (x.value && x.value.code && x.value.data && x.value.data.status >= 400)).length;
-        dom.dnsErr = failed ? failed + ' record change' + (failed === 1 ? '' : 's') + ' failed — zone reloaded.' : '';
-        this.loadDnsZone();
+        const bad = rs.filter(x => x.status === 'rejected' || (x.value && x.value.code && x.value.data && x.value.data.status >= 400));
+        const failed = bad.length;
+        // Pass the server's reason on (a Constellix outage, or the record it
+        // rejected and why); the count alone told nobody what to do next.
+        const why = (bad.map(x => x.value && x.value.message).filter(Boolean)[0]) || '';
+        const err = failed ? failed + ' record change' + (failed === 1 ? '' : 's') + ' failed.' + (why ? ' ' + why : '') : '';
+        dom.dnsErr = err;
+        // During an outage the reload fails too and replaces this message with
+        // the load error, which says the same thing; keep the save error when
+        // the reload succeeds.
+        this.loadDnsZone(false, err);
       });
   },
 
@@ -517,13 +525,16 @@ Object.assign(Component.prototype, {
 
   exportZoneReal(name) {
     this.api('/domains/' + this._domain.domainId + '/zone').then(zone => {
-      const text = typeof zone === 'string' ? zone : JSON.stringify(zone, null, 2);
+      // A failed export answers with a WP_Error body; show it rather than
+      // downloading the error JSON as the zone file.
+      if (!zone || typeof zone !== 'string') { this.toast((zone && zone.message) || 'Could not export the DNS zone.', { kind: 'error' }); return; }
+      const text = zone;
       const a = document.createElement('a');
       a.href = URL.createObjectURL(new Blob([text], { type: 'text/plain' }));
       a.download = name + '.txt';
       a.click();
       URL.revokeObjectURL(a.href);
-    }).catch(() => {});
+    }).catch(() => this.toast('Could not export the DNS zone.', { kind: 'error' }));
   },
 
   // ── Email forwarding ─────────────────────────────────────────

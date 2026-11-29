@@ -33,6 +33,105 @@ class Constellix {
         return ! preg_match( '~[?#\\\\\s]|(^|/)\.\.(/|$)~', $endpoint );
     }
 
+    /**
+     * Turns a wp_remote_* response into what callers expect: the decoded
+     * body on a 2xx, otherwise an object whose `errors` is always set.
+     *
+     * Constellix fails in shapes callers never noticed. A refused connection
+     * came back as a bare string, and a 5xx comes back as
+     * {"message":"Server Error"} with no `errors` key. Every caller checks
+     * `! empty( $response->errors )`, so an outage read as an empty zone
+     * (the DNS tab showed "no records") or fatalled further down (the zone
+     * export built an SOA from nulls). A failure now always carries
+     * `errors` (Constellix's own when it sent them, kept in its shape),
+     * `http_status` (0 when the API could not be reached) and `unavailable`
+     * (the fault is on Constellix's side or ours, not in the request).
+     *
+     * @param array|\WP_Error $remote
+     * @param string          $method
+     * @param string          $endpoint
+     * @return mixed Decoded body (null for an empty 2xx body) or failure object.
+     */
+    private static function result( $remote, $method, $endpoint ) {
+        if ( is_wp_error( $remote ) ) {
+            error_log( "CaptainCore: Constellix $method $endpoint failed: " . $remote->get_error_message() );
+            return self::failure( 0, [ 'Could not connect to Constellix: ' . $remote->get_error_message() ] );
+        }
+        $status = (int) wp_remote_retrieve_response_code( $remote );
+        $body   = json_decode( wp_remote_retrieve_body( $remote ) );
+        if ( $status >= 200 && $status < 300 ) {
+            return $body;
+        }
+        if ( is_object( $body ) && ! empty( $body->errors ) ) {
+            $errors = $body->errors;
+        } elseif ( is_object( $body ) && ! empty( $body->message ) && is_string( $body->message ) ) {
+            $errors = [ $body->message ];
+        } else {
+            $errors = [ "HTTP $status" ];
+        }
+        if ( $status >= 500 || $status === 429 ) {
+            error_log( "CaptainCore: Constellix $method $endpoint returned HTTP $status: " . wp_json_encode( $errors ) );
+        }
+        return self::failure( $status, $errors );
+    }
+
+    private static function failure( $status, $errors ) {
+        return (object) [
+            'errors'      => $errors,
+            'http_status' => $status,
+            // Unreachable, rate limited, our credentials refused, or a server
+            // error: nothing the person editing records did or can fix.
+            'unavailable' => in_array( $status, [ 0, 401, 403, 429 ], true ) || $status >= 500,
+        ];
+    }
+
+    /**
+     * True when a get/post/put/delete result is a failure.
+     */
+    public static function is_error( $response ) {
+        return ! is_object( $response ) || ! empty( $response->errors );
+    }
+
+    /**
+     * Flattens Constellix's errors (a list of strings, or field => messages)
+     * into one line.
+     */
+    public static function error_text( $response ) {
+        if ( ! is_object( $response ) || empty( $response->errors ) ) {
+            return '';
+        }
+        $parts = [];
+        foreach ( (array) $response->errors as $key => $value ) {
+            $value   = is_array( $value ) || is_object( $value ) ? implode( ' and ', array_map( 'strval', (array) $value ) ) : (string) $value;
+            $parts[] = is_string( $key ) ? "$key: $value" : $value;
+        }
+        return implode( '; ', $parts );
+    }
+
+    /**
+     * A message fit for the panel. An outage says so plainly and reassures
+     * that the live zone is unaffected (the nameservers keep answering when
+     * the API is down); a rejected request passes Constellix's reason on.
+     *
+     * @param mixed  $response A failure from get/post/put/delete.
+     * @param string $action   What was being attempted, e.g. "load DNS records".
+     */
+    public static function user_message( $response, $action ) {
+        if ( ! is_object( $response ) || ! empty( $response->unavailable ) ) {
+            return "Our DNS provider (Constellix) is not responding right now, so we could not $action. "
+                . "Your existing DNS records are unaffected and still resolving. Please try again in a few minutes.";
+        }
+        $detail = self::error_text( $response );
+        return "Could not $action." . ( $detail ? " Constellix said: $detail" : '' );
+    }
+
+    /**
+     * The REST status a failure should surface as.
+     */
+    public static function rest_status( $response ) {
+        return ( ! is_object( $response ) || ! empty( $response->unavailable ) ) ? 503 : 400;
+    }
+
     public static function get( $endpoint, $parameters = [] ) {
 
         if ( ! self::endpoint_is_safe( $endpoint ) ) {
@@ -53,13 +152,7 @@ class Constellix {
         if ( ! empty( $parameters ) ) {
             $url .= "?" . http_build_query( $parameters );
         }
-        $remote = wp_remote_get( $url, $args );
-    
-        if ( is_wp_error( $remote ) ) {
-            return $remote->get_error_message();
-        } else {
-            return json_decode( $remote['body'] );
-        }
+        return self::result( wp_remote_get( $url, $args ), 'GET', $endpoint );
     }
 
     /**
@@ -122,14 +215,7 @@ class Constellix {
             'body'    => json_encode( $parameters ),
             'method'  => 'POST',
         ];
-        $response   = wp_remote_post( "https://api.dns.constellix.com/v4/$endpoint", $args );
-    
-        if ( is_wp_error( $response ) ) {
-            return $response->get_error_message();
-        } else {
-            return json_decode( $response['body'] );
-        }
-    
+        return self::result( wp_remote_post( "https://api.dns.constellix.com/v4/$endpoint", $args ), 'POST', $endpoint );
     }
 
     /**
@@ -185,14 +271,7 @@ class Constellix {
             'body'    => json_encode( $parameters ),
             'method'  => 'PUT',
         ];
-        $response  = wp_remote_post( "https://api.dns.constellix.com/v4/$endpoint", $args );
-    
-        if ( is_wp_error( $response ) ) {
-            return $response->get_error_message();
-        } else {
-            return json_decode( $response['body'] );
-        }
-    
+        return self::result( wp_remote_post( "https://api.dns.constellix.com/v4/$endpoint", $args ), 'PUT', $endpoint );
     }
 
     /**
@@ -247,18 +326,12 @@ class Constellix {
             ],
             'method'  => 'DELETE',
         ];
-        $response  = wp_remote_post( "https://api.dns.constellix.com/v4/$endpoint", $args );
-    
-        if ( is_wp_error( $response ) ) {
-            return $response->get_error_message();
-        } else {
-            $http_code = wp_remote_retrieve_response_code( $response );
-            if ( $http_code == "204" ) {
-                return (object)[ "message" => "Record deleted" ];
-            }
-            return json_decode( $response['body'] );
+        $result = self::result( wp_remote_post( "https://api.dns.constellix.com/v4/$endpoint", $args ), 'DELETE', $endpoint );
+        if ( $result === null ) {
+            // 204 No Content.
+            return (object) [ "message" => "Record deleted" ];
         }
-    
+        return $result;
     }
 
     /**
@@ -308,7 +381,7 @@ class Constellix {
             $domains  = [];
             $response = self::get( $endpoint, [ "perPage" => 100 ] );
             // Check for rate limit error on first call
-            if ( is_object($response) && isset($response->message) && $response->message == "You have made too many requests, please wait and try again later" ) {
+            if ( is_object( $response ) && isset( $response->http_status ) && $response->http_status === 429 ) {
                 error_log("CaptainCore: Constellix::all rate-limited on initial pull.");
                 return []; // Return empty array to avoid errors
             }
@@ -325,6 +398,10 @@ class Constellix {
                 do {
                     $page++;
                     $response = self::get( $endpoint, [ "page" => $page, "perPage" => 100 ] );
+                    if ( self::is_error( $response ) ) {
+                        // Hand back what arrived, but do not cache a partial list.
+                        return $domains;
+                    }
                     if ( ! empty( $response->data ) ) {
                         $domains  = array_merge( $domains, $response->data );
                     }

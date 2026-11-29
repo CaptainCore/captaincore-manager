@@ -166,9 +166,8 @@ class DnsCLI {
 
 		$response = Remote\Constellix::post( "domains/{$domain->remote_id}/records", $post_data );
 
-		if ( ! empty( $response->errors ) ) {
-			$errors = is_object( $response->errors ) ? (array) $response->errors : $response->errors;
-			\WP_CLI::error( "Failed to create record: " . implode( ', ', array_map( 'trim', (array) $errors ) ) );
+		if ( Remote\Constellix::is_error( $response ) ) {
+			$this->constellix_error( $response, 'create record' );
 			return;
 		}
 
@@ -204,8 +203,8 @@ class DnsCLI {
 
 		$response = Remote\Constellix::delete( "domains/{$domain->remote_id}/records/{$record_id}" );
 
-		if ( ! empty( $response->errors ) ) {
-			\WP_CLI::error( "Failed to delete record: " . json_encode( $response->errors ) );
+		if ( Remote\Constellix::is_error( $response ) ) {
+			$this->constellix_error( $response, 'delete record' );
 			return;
 		}
 
@@ -271,9 +270,8 @@ class DnsCLI {
 
 		$response = Remote\Constellix::put( "domains/{$domain->remote_id}/records/{$record_id}", $post_data );
 
-		if ( ! empty( $response->errors ) ) {
-			$errors = is_object( $response->errors ) ? (array) $response->errors : $response->errors;
-			\WP_CLI::error( "Failed to update record: " . implode( ', ', array_map( 'trim', (array) $errors ) ) );
+		if ( Remote\Constellix::is_error( $response ) ) {
+			$this->constellix_error( $response, 'update record' );
 			return;
 		}
 
@@ -348,6 +346,20 @@ class DnsCLI {
 	}
 
 	/**
+	 * Stop with what went wrong. An outage names itself, so an empty answer
+	 * is never mistaken for an empty zone.
+	 */
+	private function constellix_error( $response, $what ) {
+		$status = is_object( $response ) ? (int) ( $response->http_status ?? 0 ) : 0;
+		$detail = Remote\Constellix::error_text( $response );
+		if ( ! is_object( $response ) || ! empty( $response->unavailable ) ) {
+			$code = ( $status ? "HTTP $status" : 'no connection' ) . ( $detail ? ": $detail" : '' );
+			\WP_CLI::error( "Constellix API unavailable ($code), could not $what. Live DNS is served by the nameservers and is unaffected." );
+		}
+		\WP_CLI::error( "Failed to $what: $detail" );
+	}
+
+	/**
 	 * Fetch DNS records from Constellix for a given remote domain ID.
 	 */
 	private function fetch_records( $remote_id ) {
@@ -355,8 +367,8 @@ class DnsCLI {
 		// rejects any endpoint containing "?".
 		$records = Remote\Constellix::get( "domains/$remote_id/records", [ "perPage" => 100 ] );
 
-		if ( ! empty( $records->errors ) ) {
-			\WP_CLI::error( "Error fetching DNS records: " . json_encode( $records->errors ) );
+		if ( Remote\Constellix::is_error( $records ) ) {
+			$this->constellix_error( $records, 'fetch DNS records' );
 			return false;
 		}
 
@@ -368,6 +380,10 @@ class DnsCLI {
 			for ( $i = 1; $i < $steps; $i++ ) {
 				$page = $i + 1;
 				$additional = Remote\Constellix::get( "domains/$remote_id/records", [ "page" => $page, "perPage" => 100 ] );
+				if ( Remote\Constellix::is_error( $additional ) ) {
+					$this->constellix_error( $additional, "fetch DNS records (page $page)" );
+					return false;
+				}
 				if ( ! empty( $additional->data ) ) {
 					$all_records = array_merge( $all_records, $additional->data );
 				}
