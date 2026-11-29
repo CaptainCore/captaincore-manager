@@ -1605,7 +1605,7 @@ class Kinsta {
     // $allowed_domain_ids replaces the current user's domain scope for callers
     // with no user (the Missive webhook); null keeps the user scope.
     private static function auto_provision_dns( $domain_name, $verification_records, $force = false, $allowed_domain_ids = null ) {
-        if ( ! defined( 'CONSTELLIX_API_KEY' ) || ! defined( 'CONSTELLIX_SECRET_KEY' ) ) {
+        if ( ! \CaptainCore\Remote\Constellix::configured() ) {
             return 'no_creds';
         }
 

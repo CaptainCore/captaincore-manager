@@ -323,6 +323,7 @@ class ComposerStaticInit9f7509cc1c55bc410ccf6f05510f2050
         'CaptainCore\\ProviderActions' => __DIR__ . '/../..' . '/app/ProviderActions.php',
         'CaptainCore\\ProviderSyncCLI' => __DIR__ . '/../..' . '/app/ProviderSyncCLI.php',
         'CaptainCore\\Providers' => __DIR__ . '/../..' . '/app/Providers.php',
+        'CaptainCore\\Providers\\Constellix' => __DIR__ . '/../..' . '/app/Providers/Constellix.php',
         'CaptainCore\\Providers\\Envato' => __DIR__ . '/../..' . '/app/Providers/Envato.php',
         'CaptainCore\\Providers\\Fathom' => __DIR__ . '/../..' . '/app/Providers/Fathom.php',
         'CaptainCore\\Providers\\ForwardEmail' => __DIR__ . '/../..' . '/app/Providers/ForwardEmail.php',

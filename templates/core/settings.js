@@ -62,12 +62,22 @@ Object.assign(Component.prototype, {
         on: e => { set.cfg.colors[k] = e.target.value; this.setState({}); } }));
     const provRows = set.providers.map(p => {
       const connected = (p.credentials || []).length > 0;
-      const sub = (connected ? 'Connected' : 'Not connected') + ' · ' + (p.provider || '');
-      return { name: p.name || p.provider, sub, dot: connected ? 'var(--ok)' : 'var(--ink-dim)',
+      // Keys that expire (Constellix) carry an optional `expires` credential
+      // (YYYY-MM-DD): show it, amber inside two weeks, red once past.
+      const exp = ((p.credentials || []).find(c => c.name === 'expires') || {}).value || '';
+      const days = /^\d{4}-\d{2}-\d{2}$/.test(exp) ? Math.floor((new Date(exp + 'T23:59:59') - Date.now()) / 86400000) : null;
+      const expNote = days === null ? '' : days < 0 ? ' · Key expired ' + exp : ' · Key expires ' + exp;
+      const sub = (connected ? 'Connected' : 'Not connected') + ' · ' + (p.provider || '') + expNote;
+      const dot = !connected ? 'var(--ink-dim)' : days !== null && days < 0 ? 'var(--bad)' : days !== null && days < 14 ? 'var(--warn)' : 'var(--ok)';
+      return { name: p.name || p.provider, sub, dot,
         action: 'Verify', canImport: false, editable: true,
         verify: () => { const tid = this.toast('Verifying ' + (p.name || p.provider) + '…', { kind: 'loading' });
+          // A provider's verify answers false or a WP_Error when it fails;
+          // only a real success says Verified.
           this.api('/providers/' + p.provider_id + '/verify')
-            .then(() => { this.updateToast(tid, 'Verified', { kind: 'success' }); reload(); })
+            .then(res => {
+              if (res === false || (res && res.code)) { this.updateToast(tid, (res && res.message) || 'Verification failed', { kind: 'error' }); return; }
+              this.updateToast(tid, 'Verified', { kind: 'success' }); reload(); })
             .catch(() => this.updateToast(tid, 'Verification failed', { kind: 'error' })); },
         edit: () => this.openProviderReal(p),
         doImport: () => {} };
@@ -263,6 +273,11 @@ Object.assign(Component.prototype, {
     ['fathom', 'Analytics - Fathom'], ['intercom', 'Live chat - Intercom'], ['envato', 'Marketplace - Envato']
   ],
 
+  // Credential names a provider type reads, offered when the type is picked.
+  PROVIDER_CRED_NAMES: {
+    constellix: ['api_key', 'secret_key', 'expires']
+  },
+
   openProviderReal(p) {
     this.setState({ provDlgOpen: true, provEditId: p.provider_id, provName: p.name || '', provType: p.provider || '',
       provCreds: (p.credentials || []).map(c => ({ name: c.name, value: c.value })).concat((p.credentials || []).length ? [] : [{ name: '', value: '' }]) });
@@ -280,7 +295,12 @@ Object.assign(Component.prototype, {
       closeProvType: () => this.setState({ ddOpen: '' }),
       provTypeOpts: this.PROVIDER_TYPES.map(([val, label]) => ({ label, mark: s.provType === val ? '✓' : '',
         bg: s.provType === val ? 'var(--brand-soft)' : 'transparent',
-        pick: () => this.setState({ provType: val, ddOpen: '' }) })),
+        pick: () => this.setState(st => {
+          // Pre-fill the credential names a type expects while the rows are blank.
+          const blank = !(st.provCreds || []).some(c => (c.name || '').trim() || (c.value || '').trim());
+          const names = this.PROVIDER_CRED_NAMES[val];
+          return { provType: val, ddOpen: '', ...(blank && names ? { provCreds: names.map(name => ({ name, value: '' })) } : {}) };
+        }) })),
       provCredRows: (s.provCreds || []).map((c, i) => ({ name: c.name, value: c.value,
         onName: e => setCred(i, 'name', e.target.value), onValue: e => setCred(i, 'value', e.target.value),
         remove: () => this.setState(st => ({ provCreds: (st.provCreds || []).filter((_, j) => j !== i) })) })),

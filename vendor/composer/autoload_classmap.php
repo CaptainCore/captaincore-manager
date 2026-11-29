@@ -197,6 +197,7 @@ return array(
     'CaptainCore\\ProviderActions' => $baseDir . '/app/ProviderActions.php',
     'CaptainCore\\ProviderSyncCLI' => $baseDir . '/app/ProviderSyncCLI.php',
     'CaptainCore\\Providers' => $baseDir . '/app/Providers.php',
+    'CaptainCore\\Providers\\Constellix' => $baseDir . '/app/Providers/Constellix.php',
     'CaptainCore\\Providers\\Envato' => $baseDir . '/app/Providers/Envato.php',
     'CaptainCore\\Providers\\Fathom' => $baseDir . '/app/Providers/Fathom.php',
     'CaptainCore\\Providers\\ForwardEmail' => $baseDir . '/app/Providers/ForwardEmail.php',

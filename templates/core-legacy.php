@@ -13450,7 +13450,7 @@ const app = createApp({
 		accounts: [],
 		accountportals: [],
 		account_tab: null,
-		modules: { billing: <?php if ( defined( "CAPTAINCORE_CUSTOM_DOMAIN" ) ) { echo "false"; } else { echo "true"; } ?>, dns: <?php if ( defined( "CONSTELLIX_API_KEY" ) and defined( "CONSTELLIX_SECRET_KEY" ) ) { echo "true"; } else { echo "false"; } ?> },
+		modules: { billing: <?php if ( defined( "CAPTAINCORE_CUSTOM_DOMAIN" ) ) { echo "false"; } else { echo "true"; } ?>, dns: <?php echo \CaptainCore\Remote\Constellix::configured() ? "true" : "false"; ?> },
 		dialog_bulk: { show: false, tabs_management: "tab-Sites", environment_selected: "Production" },
 		dialog_bulk_tools: { show: false, environment_selected: "Production" },
 		dialog_job: { show: false, task: {} },

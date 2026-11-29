@@ -20,7 +20,7 @@ class Constellix {
      * after the account key expired and every call failed that way), so a
      * 500 always points the operator at the key as well.
      */
-    const KEY_HINT = 'Constellix returns this same 500 for an expired or invalid API key: check its expiry at manage.constellix.com, Manage Profile, API Keys.';
+    const KEY_HINT = 'Constellix returns this same 500 for an expired or invalid API key: check its expiry at manage.constellix.com, Manage Profile, API Keys, and the keys in Settings, Providers.';
 
     /**
      * Endpoints are built by interpolating ids into an API path, and several
@@ -39,6 +39,63 @@ class Constellix {
             return false;
         }
         return ! preg_match( '~[?#\\\\\s]|(^|/)\.\.(/|$)~', $endpoint );
+    }
+
+    const MISSING_KEYS = 'Constellix API keys are not set. Add a Constellix provider with api_key and secret_key in Settings, Providers.';
+
+    /**
+     * The API key pair: the Constellix row in Settings → Providers, else the
+     * CONSTELLIX_API_KEY / CONSTELLIX_SECRET_KEY constants (the old home,
+     * kept as a fallback until each wp-config drops them).
+     *
+     * @return array|null [ key, secret ]
+     */
+    public static function keys() {
+        $key    = \CaptainCore\Providers\Constellix::credentials( 'api_key' );
+        $secret = \CaptainCore\Providers\Constellix::credentials( 'secret_key' );
+        if ( $key !== '' && $secret !== '' ) {
+            return [ $key, $secret ];
+        }
+        if ( defined( 'CONSTELLIX_API_KEY' ) && defined( 'CONSTELLIX_SECRET_KEY' ) && CONSTELLIX_API_KEY && CONSTELLIX_SECRET_KEY ) {
+            return [ CONSTELLIX_API_KEY, CONSTELLIX_SECRET_KEY ];
+        }
+        return null;
+    }
+
+    public static function configured() {
+        return self::keys() !== null;
+    }
+
+    private static function headers( $key = null, $secret = null ) {
+        if ( $key === null ) {
+            [ $key, $secret ] = self::keys() ?? [ '', '' ];
+        }
+        $timestamp = round( microtime( true ) * 1000 );
+        return [
+            'Content-type'         => 'application/json',
+            'x-cnsdns-apiKey'      => $key,
+            'x-cnsdns-hmac'        => base64_encode( hash_hmac( 'sha1', $timestamp, $secret, true ) ),
+            'x-cnsdns-requestDate' => $timestamp,
+        ];
+    }
+
+    /**
+     * One signed request with the given pair, for Settings → Providers →
+     * Verify before (or after) they are saved.
+     *
+     * @return true|\WP_Error
+     */
+    public static function check( $key, $secret ) {
+        $remote = wp_remote_get( 'https://api.dns.constellix.com/v4/domains?perPage=1', [ 'timeout' => 30, 'headers' => self::headers( $key, $secret ) ] );
+        $result = self::result( $remote, 'GET', 'domains' );
+        if ( ! self::is_error( $result ) ) {
+            return true;
+        }
+        $status = (int) ( $result->http_status ?? 0 );
+        if ( $status === 500 || $status === 401 || $status === 403 ) {
+            return new \WP_Error( 'constellix_bad_keys', "Constellix refused these keys (HTTP $status). Check the key and secret, and that the key has not expired.", [ 'status' => 400 ] );
+        }
+        return new \WP_Error( 'constellix_error', 'Could not verify with Constellix: ' . self::error_text( $result ), [ 'status' => 400 ] );
     }
 
     /**
@@ -145,16 +202,12 @@ class Constellix {
         if ( ! self::endpoint_is_safe( $endpoint ) ) {
             return null;
         }
-        $timestamp = round( microtime( true ) * 1000 );
-        $hmac      = base64_encode( hash_hmac( 'sha1', $timestamp, CONSTELLIX_SECRET_KEY, true ) );
+        if ( ! self::configured() ) {
+            return self::failure( 0, [ self::MISSING_KEYS ] );
+        }
         $args      = [
             'timeout' => 120,
-            'headers' => [
-                'Content-type'         => 'application/json',
-                'x-cnsdns-apiKey'      => CONSTELLIX_API_KEY,
-                'x-cnsdns-hmac'        => $hmac,
-                'x-cnsdns-requestDate' => $timestamp,
-            ],
+            'headers' => self::headers(),
         ];
         $url    = "https://api.dns.constellix.com/v4/$endpoint";
         if ( ! empty( $parameters ) ) {
@@ -175,16 +228,12 @@ class Constellix {
         if ( ! self::endpoint_is_safe( $endpoint ) ) {
             return null;
         }
-        $timestamp = round( microtime( true ) * 1000 );
-        $hmac      = base64_encode( hash_hmac( 'sha1', $timestamp, CONSTELLIX_SECRET_KEY, true ) );
+        if ( ! self::configured() ) {
+            return new \WP_Error( 'constellix_missing_keys', self::MISSING_KEYS );
+        }
         $args      = [
             'timeout' => 120,
-            'headers' => [
-                'Content-type'         => 'application/json',
-                'x-cnsdns-apiKey'      => CONSTELLIX_API_KEY,
-                'x-cnsdns-hmac'        => $hmac,
-                'x-cnsdns-requestDate' => $timestamp,
-            ],
+            'headers' => self::headers(),
         ];
         $url    = "https://api.dns.constellix.com/v4/$endpoint";
         if ( ! empty( $parameters ) ) {
@@ -209,17 +258,13 @@ class Constellix {
         if ( ! self::endpoint_is_safe( $endpoint ) ) {
             return null;
         }
+        if ( ! self::configured() ) {
+            return self::failure( 0, [ self::MISSING_KEYS ] );
+        }
 
-        $timestamp = round( microtime( true ) * 1000 );
-        $hmac      = base64_encode( hash_hmac( 'sha1', $timestamp, CONSTELLIX_SECRET_KEY, true ) );
         $args      = [
             'timeout' => 120,
-            'headers' => [
-                'Content-type'         => 'application/json',
-                'x-cnsdns-apiKey'      => CONSTELLIX_API_KEY,
-                'x-cnsdns-hmac'        => $hmac,
-                'x-cnsdns-requestDate' => $timestamp,
-            ],
+            'headers' => self::headers(),
             'body'    => json_encode( $parameters ),
             'method'  => 'POST',
         ];
@@ -234,16 +279,12 @@ class Constellix {
         if ( ! self::endpoint_is_safe( $endpoint ) ) {
             return null;
         }
-        $timestamp = round( microtime( true ) * 1000 );
-        $hmac      = base64_encode( hash_hmac( 'sha1', $timestamp, CONSTELLIX_SECRET_KEY, true ) );
+        if ( ! self::configured() ) {
+            return new \WP_Error( 'constellix_missing_keys', self::MISSING_KEYS );
+        }
         $args      = [
             'timeout' => 120,
-            'headers' => [
-                'Content-type'         => 'application/json',
-                'x-cnsdns-apiKey'      => CONSTELLIX_API_KEY,
-                'x-cnsdns-hmac'        => $hmac,
-                'x-cnsdns-requestDate' => $timestamp,
-            ],
+            'headers' => self::headers(),
             'body'    => json_encode( $parameters ),
             'method'  => 'POST',
         ];
@@ -265,17 +306,13 @@ class Constellix {
         if ( ! self::endpoint_is_safe( $endpoint ) ) {
             return null;
         }
+        if ( ! self::configured() ) {
+            return self::failure( 0, [ self::MISSING_KEYS ] );
+        }
     
-        $timestamp = round( microtime( true ) * 1000 );
-        $hmac      = base64_encode( hash_hmac( 'sha1', $timestamp, CONSTELLIX_SECRET_KEY, true ) );
         $args      = [
             'timeout' => 120,
-            'headers' => [
-                'Content-type'         => 'application/json',
-                'x-cnsdns-apiKey'      => CONSTELLIX_API_KEY,
-                'x-cnsdns-hmac'        => $hmac,
-                'x-cnsdns-requestDate' => $timestamp,
-            ],
+            'headers' => self::headers(),
             'body'    => json_encode( $parameters ),
             'method'  => 'PUT',
         ];
@@ -290,16 +327,12 @@ class Constellix {
         if ( ! self::endpoint_is_safe( $endpoint ) ) {
             return null;
         }
-        $timestamp = round( microtime( true ) * 1000 );
-        $hmac      = base64_encode( hash_hmac( 'sha1', $timestamp, CONSTELLIX_SECRET_KEY, true ) );
+        if ( ! self::configured() ) {
+            return new \WP_Error( 'constellix_missing_keys', self::MISSING_KEYS );
+        }
         $args      = [
             'timeout' => 120,
-            'headers' => [
-                'Content-type'         => 'application/json',
-                'x-cnsdns-apiKey'      => CONSTELLIX_API_KEY,
-                'x-cnsdns-hmac'        => $hmac,
-                'x-cnsdns-requestDate' => $timestamp,
-            ],
+            'headers' => self::headers(),
             'body'    => json_encode( $parameters ),
             'method'  => 'PUT',
         ];
@@ -321,17 +354,13 @@ class Constellix {
         if ( ! self::endpoint_is_safe( $endpoint ) ) {
             return null;
         }
+        if ( ! self::configured() ) {
+            return self::failure( 0, [ self::MISSING_KEYS ] );
+        }
     
-        $timestamp = round( microtime( true ) * 1000 );
-        $hmac      = base64_encode( hash_hmac( 'sha1', $timestamp, CONSTELLIX_SECRET_KEY, true ) );
         $args      = [
             'timeout' => 120,
-            'headers' => [
-                'Content-type'         => 'application/json',
-                'x-cnsdns-apiKey'      => CONSTELLIX_API_KEY,
-                'x-cnsdns-hmac'        => $hmac,
-                'x-cnsdns-requestDate' => $timestamp,
-            ],
+            'headers' => self::headers(),
             'method'  => 'DELETE',
         ];
         $result = self::result( wp_remote_post( "https://api.dns.constellix.com/v4/$endpoint", $args ), 'DELETE', $endpoint );
@@ -350,16 +379,12 @@ class Constellix {
         if ( ! self::endpoint_is_safe( $endpoint ) ) {
             return null;
         }
-        $timestamp = round( microtime( true ) * 1000 );
-        $hmac      = base64_encode( hash_hmac( 'sha1', $timestamp, CONSTELLIX_SECRET_KEY, true ) );
+        if ( ! self::configured() ) {
+            return new \WP_Error( 'constellix_missing_keys', self::MISSING_KEYS );
+        }
         $args      = [
             'timeout' => 120,
-            'headers' => [
-                'Content-type'         => 'application/json',
-                'x-cnsdns-apiKey'      => CONSTELLIX_API_KEY,
-                'x-cnsdns-hmac'        => $hmac,
-                'x-cnsdns-requestDate' => $timestamp,
-            ],
+            'headers' => self::headers(),
             'method'  => 'DELETE',
         ];
 
@@ -379,6 +404,9 @@ class Constellix {
 
         if ( ! self::endpoint_is_safe( $endpoint ) ) {
             return null;
+        }
+        if ( ! self::configured() ) {
+            return [];
         }
          // Load Constellix domains from transient
          $constellix_domains = get_transient( 'constellix_all_domains' );
