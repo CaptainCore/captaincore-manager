@@ -2158,29 +2158,37 @@ Path prefix is inconsistent: **list uses `/site/`**, **get uses `/sites/`**.
 GET /site/{site_id}/{environment}/backups
 ```
 
+Returns restic snapshots sorted newest-first. Without query parameters, returns the full list (including restic summary and dashboard UI fields). For sites with large backup histories or over MCP, filter or slim the response with query parameters:
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `limit` | integer | No | Maximum number of snapshots to return |
+| `offset` | integer | No | Number of snapshots to skip (from newest) |
+| `since` | string | No | Inclusive lower bound (`YYYY-MM-DD` or ISO-8601 timestamp) |
+| `until` | string | No | Inclusive upper bound (`YYYY-MM-DD` or ISO-8601 timestamp; date-only includes the full day UTC) |
+| `fields` | string | No | Comma-separated fields to return (e.g. `id,short_id,time`). Omits restic `summary` and legacy dashboard fields. |
+
+The `X-WP-Total` response header carries the total matching snapshot count before `limit`/`offset` slicing.
+
 ```bash
 curl -u user:pass \
-  https://{your-site}/wp-json/captaincore/v1/site/135/production/backups
+  "https://{your-site}/wp-json/captaincore/v1/site/135/production/backups?since=2025-12-01&until=2025-12-31&fields=id,short_id,time&limit=50"
 ```
 
 ```json
 [
   {
-    "id": "a1b2c3d4",
-    "time": "2026-04-01T12:00:00-04:00",
-    "loading": true,
-    "omitted": false,
-    "files": [],
-    "tree": [],
-    "active": [],
-    "preview": ""
+    "id": "a1b2c3d4e5f6...",
+    "short_id": "a1b2c3d4",
+    "time": "2026-04-01T12:00:00-04:00"
   }
 ]
 ```
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `id` | string | Restic snapshot ID |
+| `id` | string | Full 64-character restic snapshot ID |
+| `short_id` | string | 8-character snapshot prefix |
 | `time` | string | Snapshot timestamp (ISO-8601) |
 
 CLI failure / non-JSON → `[]`.
@@ -2189,6 +2197,8 @@ CLI failure / non-JSON → `[]`.
 ```
 GET /sites/{site_id}/{environment}/backups/{backup_id}
 ```
+
+Accepts either the full 64-character snapshot `id` or an unambiguous `short_id` / prefix (resolved automatically; `404` if not found, `409` if ambiguous).
 
 Without `file`, this returns the **raw CLI body**: a **https URL string** to a JSON tree (not a JSON object). Fetch that URL separately. The tree JSON has `files[]` (`id`, `name`, `size`, `count`, `type`, `path`, `ext`, `children`) and `omitted`.
 
@@ -2214,7 +2224,7 @@ curl -u user:pass \
 
 **Response:** streamed file contents, not JSON.
 
-Generating a zip of selected files is `POST /sites/cli` with `command=backup_download` and `value: { files, directories, backup_id }`. A link is emailed when ready.
+Generating a zip of selected files is `POST /sites/cli` with `command=backup_download` and `value: { files, directories, backup_id }`. API requests return `{ "status": "queued", "token": "..." }`; poll `GET /my-jobs/{token}` until `status` is `"completed"` to read `download_url` (a link is also emailed when ready).
 
 ### List snapshots
 ```
@@ -2446,7 +2456,7 @@ Unknown `command` → 400 `Unknown command.`
 | `backup` | Full backup | |
 | `quick_backup` | Generate a quicksave | |
 | `snapshot` | Generate a downloadable snapshot | `value` = email; `notes`; `filters`; `date` for point-in-time |
-| `backup_download` | Email selected files from a restic backup | `value`: `{ backup_id, files, directories }` |
+| `backup_download` | Build a downloadable zip of selected paths from a restic backup (emailed and pollable via `GET /my-jobs/{token}` → `download_url`) | `value`: `{ backup_id, files, directories }` |
 | `activate` | Take site out of maintenance | |
 | `deactivate` | Maintenance mode | `name`, `link`, `subject`, `status_msg`, `action_text` |
 | `recipe` | Run a saved recipe | `value` = recipe ID |

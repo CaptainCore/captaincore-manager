@@ -1152,7 +1152,115 @@ class Site {
 
     }
 
-    public function backups( $environment = "production" ) {
+    public function resolve_backup_id( $backup_id, $environment = "production" ) {
+        $backup_id = trim( (string) $backup_id );
+        if ( preg_match( '/^[0-9a-f]{64}$/i', $backup_id ) ) {
+            return $backup_id;
+        }
+
+        $list = $this->backups( $environment, [ 'fields' => [ 'id', 'short_id' ] ] );
+        if ( ! is_array( $list ) ) {
+            return new \WP_Error( 'backup_list_failed', 'Could not list backups to resolve short ID.', [ 'status' => 502 ] );
+        }
+
+        $matches = [];
+        foreach ( $list as $item ) {
+            $full_id  = isset( $item->id ) ? (string) $item->id : '';
+            $short_id = isset( $item->short_id ) ? (string) $item->short_id : substr( $full_id, 0, 8 );
+            if ( $full_id === '' ) {
+                continue;
+            }
+            if ( strcasecmp( $full_id, $backup_id ) === 0 || strcasecmp( $short_id, $backup_id ) === 0 || stripos( $full_id, $backup_id ) === 0 ) {
+                $matches[] = $full_id;
+            }
+        }
+
+        if ( count( $matches ) === 1 ) {
+            return $matches[0];
+        }
+        if ( count( $matches ) > 1 ) {
+            return new \WP_Error( 'ambiguous_backup_id', 'Backup ID prefix matches multiple snapshots; pass more characters.', [ 'status' => 409 ] );
+        }
+        return new \WP_Error( 'backup_not_found', 'Backup not found.', [ 'status' => 404 ] );
+    }
+
+    public static function filter_backups( $result, $options = [], &$total = null ) {
+        if ( ! is_array( $result ) ) {
+            $total = 0;
+            return [];
+        }
+
+        usort( $result, function ( $a, $b ) {
+            $ta = isset( $a->time ) ? strtotime( (string) $a->time ) : 0;
+            $tb = isset( $b->time ) ? strtotime( (string) $b->time ) : 0;
+            if ( $ta === false ) {
+                $ta = 0;
+            }
+            if ( $tb === false ) {
+                $tb = 0;
+            }
+            return $tb <=> $ta;
+        } );
+
+        $since_ts = isset( $options['since_ts'] ) ? (int) $options['since_ts'] : null;
+        $until_ts = isset( $options['until_ts'] ) ? (int) $options['until_ts'] : null;
+
+        if ( $since_ts !== null || $until_ts !== null ) {
+            $result = array_values( array_filter( $result, function ( $item ) use ( $since_ts, $until_ts ) {
+                $ts = isset( $item->time ) ? strtotime( (string) $item->time ) : false;
+                if ( $ts === false ) {
+                    return false;
+                }
+                if ( $since_ts !== null && $ts < $since_ts ) {
+                    return false;
+                }
+                if ( $until_ts !== null && $ts > $until_ts ) {
+                    return false;
+                }
+                return true;
+            } ) );
+        }
+
+        $total = count( $result );
+
+        $offset = isset( $options['offset'] ) ? max( 0, (int) $options['offset'] ) : 0;
+        $limit  = isset( $options['limit'] ) ? max( 0, (int) $options['limit'] ) : 0;
+
+        if ( $offset > 0 || $limit > 0 ) {
+            $result = array_slice( $result, $offset, $limit > 0 ? $limit : null );
+        }
+
+        $fields = ! empty( $options['fields'] ) && is_array( $options['fields'] ) ? $options['fields'] : [];
+
+        if ( ! empty( $fields ) ) {
+            $projected = [];
+            foreach ( $result as $item ) {
+                $row = new \stdClass();
+                foreach ( $fields as $field ) {
+                    if ( property_exists( $item, $field ) ) {
+                        $row->$field = $item->$field;
+                    } elseif ( $field === 'short_id' && isset( $item->id ) ) {
+                        $row->short_id = substr( (string) $item->id, 0, 8 );
+                    }
+                }
+                $projected[] = $row;
+            }
+            return $projected;
+        }
+
+        foreach ( $result as $item ) {
+            $item->loading = true;
+            $item->omitted = false;
+            $item->files   = [];
+            $item->tree    = [];
+            $item->active  = [];
+            $item->preview = "";
+        }
+
+        return $result;
+    }
+
+    public function backups( $environment = "production", $options = [], &$total = null ) {
 
         $environment = Run::safe_environment( $environment );
         $args        = [ 'backup', 'list', "{$this->site_id}-{$environment}", '--format=json' ];
@@ -1183,20 +1291,11 @@ class Site {
         $result = json_decode( $response["body"] );
 
         if ( json_last_error() != JSON_ERROR_NONE ) {
+            $total = 0;
             return [];
         }
 
-        foreach( $result as $item ) {
-            $item->loading = true;
-            $item->omitted = false;
-            $item->files   = [];
-            $item->tree    = [];
-            $item->active  = [];
-            $item->preview = "";
-        }
-
-        usort( $result, function ($a, $b) { return ( $a->time < $b->time ); });
-        return $result;
+        return self::filter_backups( $result, $options, $total );
 
     }
 

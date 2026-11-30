@@ -3891,15 +3891,17 @@ function captaincore_sites_cli_func( WP_REST_Request $request ) {
 		$value        = (object) $value;
 		$current_user = wp_get_current_user();
 		$email        = $current_user->user_email;
-		$files        = is_string( $value->files ) ? json_decode( $value->files ) : $value->files;
-		$directories  = is_string( $value->directories ) ? json_decode( $value->directories ) : $value->directories;
+		$raw_files    = $value->files ?? [];
+		$raw_dirs     = $value->directories ?? [];
+		$files        = is_string( $raw_files ) ? json_decode( $raw_files ) : $raw_files;
+		$directories  = is_string( $raw_dirs ) ? json_decode( $raw_dirs ) : $raw_dirs;
 		// The blob travels in the structured "payload" field; the server writes
 		// it to a file and appends --payload=<token> to the argv.
 		$payload = base64_encode( json_encode( [
-			"files"       => $files,
-			"directories" => $directories,
+			"files"       => is_array( $files ) ? $files : [],
+			"directories" => is_array( $directories ) ? $directories : [],
 		] ) );
-		$args = array_merge( [ 'backup', 'download' ], $sites, [ (string) $value->backup_id, '--email=' . $email ] );
+		$args = array_merge( [ 'backup', 'download' ], $sites, [ (string) ( $value->backup_id ?? '' ), '--email=' . $email ] );
 	}
 	if ( $cmd == 'manage' ) {
 		$run_in_background = true;
@@ -3981,7 +3983,20 @@ function captaincore_sites_cli_func( WP_REST_Request $request ) {
 			return new WP_Error( 'request_failed', $response->get_error_message(), [ 'status' => 500 ] );
 		}
 		$response = json_decode( $response["body"] );
-		if ( $response && $response->token ) {
+		if ( $response && ! empty( $response->token ) ) {
+			if ( ! empty( $response->task_id ) ) {
+				( new CaptainCore\JobTokens )->insert( [
+					'token'      => $response->token,
+					'task_id'    => $response->task_id,
+					'user_id'    => get_current_user_id(),
+					'site_id'    => $post_id,
+					'command'    => $cmd,
+					'created_at' => current_time( 'mysql' ),
+				] );
+			}
+			if ( captaincore_is_api_request( $request ) ) {
+				return [ "status" => "queued", "token" => $response->token ];
+			}
 			return $response->token;
 		}
 		return '';
@@ -9536,16 +9551,97 @@ function captaincore_quicksaves_artifact_func( $request ) {
 	exit;
 }
 
+function captaincore_extract_backup_download_url( $output ) {
+	if ( ! is_string( $output ) || $output === '' ) {
+		return '';
+	}
+	$lines    = array_reverse( preg_split( '/\R/', trim( $output ) ) );
+	$fallback = '';
+	foreach ( $lines as $line ) {
+		$line = trim( $line );
+		if ( preg_match( '#^https?://\S+$#i', $line ) ) {
+			if ( stripos( $line, '.zip' ) !== false ) {
+				return $line;
+			}
+			if ( $fallback === '' ) {
+				$fallback = $line;
+			}
+		}
+	}
+	return $fallback;
+}
+
 function captaincore_site_backups_func( $request ) {
-	$site_id     = $request['id'];
+	$site_id = $request['id'];
 
 	if ( ! captaincore_verify_permissions( $site_id ) ) {
 		return new WP_Error( 'token_invalid', 'Invalid Token', [ 'status' => 403 ] );
 	}
 
+	$options = [];
+
+	$since = trim( (string) $request->get_param( 'since' ) );
+	if ( $since !== '' ) {
+		$since_ts = preg_match( '/^\d{4}-\d{2}-\d{2}$/', $since )
+			? strtotime( $since . ' 00:00:00 UTC' )
+			: strtotime( $since );
+		if ( $since_ts === false ) {
+			return new WP_Error( 'invalid_since', 'Invalid since date.', [ 'status' => 400 ] );
+		}
+		$options['since_ts'] = $since_ts;
+	}
+
+	$until = trim( (string) $request->get_param( 'until' ) );
+	if ( $until !== '' ) {
+		$until_ts = preg_match( '/^\d{4}-\d{2}-\d{2}$/', $until )
+			? strtotime( $until . ' 23:59:59 UTC' )
+			: strtotime( $until );
+		if ( $until_ts === false ) {
+			return new WP_Error( 'invalid_until', 'Invalid until date.', [ 'status' => 400 ] );
+		}
+		$options['until_ts'] = $until_ts;
+	}
+
+	$limit = $request->get_param( 'limit' );
+	if ( $limit !== null && $limit !== '' ) {
+		$limit_int = intval( $limit );
+		if ( $limit_int < 1 ) {
+			return new WP_Error( 'invalid_limit', 'limit must be a positive integer.', [ 'status' => 400 ] );
+		}
+		$options['limit'] = $limit_int;
+	}
+
+	$offset = $request->get_param( 'offset' );
+	if ( $offset !== null && $offset !== '' ) {
+		$offset_int = intval( $offset );
+		if ( $offset_int < 0 ) {
+			return new WP_Error( 'invalid_offset', 'offset must be 0 or greater.', [ 'status' => 400 ] );
+		}
+		$options['offset'] = $offset_int;
+	}
+
+	$fields_param = trim( (string) $request->get_param( 'fields' ) );
+	if ( $fields_param !== '' ) {
+		$fields = array_values( array_filter( array_map( 'trim', explode( ',', $fields_param ) ), function ( $f ) {
+			return preg_match( '/^[a-zA-Z0-9_]+$/', $f ) === 1;
+		} ) );
+		if ( ! empty( $fields ) ) {
+			$options['fields'] = $fields;
+		}
+	}
+
 	$environment = $request['environment'];
 	$site        = new CaptainCore\Site( $site_id );
-	return $site->backups( $environment );
+	$total       = 0;
+	$backups     = $site->backups( $environment, $options, $total );
+
+	if ( ! is_array( $backups ) ) {
+		return $backups;
+	}
+
+	$response = rest_ensure_response( $backups );
+	$response->header( 'X-WP-Total', (string) $total );
+	return $response;
 }
 
 function captaincore_site_sync_data_func( $request ) {
@@ -9613,7 +9709,11 @@ function captaincore_site_backups_get_func( $request ) {
 		}
 		return $site->backup_show_file( $backup_id, $file, $environment );
 	}
-	return $site->backup_get( $backup_id, $environment );
+	$resolved = $site->resolve_backup_id( $backup_id, $environment );
+	if ( is_wp_error( $resolved ) ) {
+		return $resolved;
+	}
+	return $site->backup_get( $resolved, $environment );
 }
 
 function captaincore_site_logs_archive_list_func( $request ) {
@@ -14166,11 +14266,18 @@ function captaincore_register_rest_endpoints() {
 
 				// A finished job carries its output whether it succeeded or failed.
 				if ( in_array( $response->Status ?? '', [ "Completed", "Failed" ], true ) ) {
-					return [
+					$result = [
 						"response" => $response->Response,
 						"status"   => strtolower( $response->Status ),
 						"token"    => $token,
 					];
+					if ( ( $job->command ?? '' ) === 'backup_download' && is_string( $response->Response ) ) {
+						$download_url = captaincore_extract_backup_download_url( $response->Response );
+						if ( $download_url !== '' ) {
+							$result['download_url'] = $download_url;
+						}
+					}
+					return $result;
 				}
 
 				$status = isset( $response->Status ) ? strtolower( $response->Status ) : 'unknown';
