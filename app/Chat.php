@@ -1235,6 +1235,8 @@ class Chat {
 				: ( ! empty( $row->working_at ) ? 'working' : ( ! empty( $row->waiting_since ) ? 'open' : 'answered' ) );
 			$site               = ! empty( $row->site_id ) ? Sites::get( (int) $row->site_id ) : null;
 			$out['site_name']   = $site ? (string) $site->name : '';
+			// A new-site build's preview and launch (AiRelayChat), or null.
+			$out['build']       = AiRelayChat::build( (int) $row->chat_conversation_id, get_current_user_id() );
 		}
 		if ( isset( $row->preview ) ) {
 			$out['preview'] = (string) $row->preview;

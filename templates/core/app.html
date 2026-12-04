@@ -359,6 +359,9 @@ input:not([style*="border:none"]):not([style*="border-style: none"]):focus,texta
 .ccc-file{display:inline-flex;align-items:center;gap:8px;padding:8px 11px;border:1px solid var(--rule);border-radius:10px;background:var(--paper);font:500 var(--fs-125) var(--sans);color:var(--ink);text-decoration:none}
 .ccc-file:hover{border-color:var(--brand)}
 .ccc-file em{font:400 var(--fs-115) var(--mono);color:var(--ink-dim);font-style:normal}
+.ccr-build{flex:none;display:flex;align-items:center;gap:12px;margin:10px 20px 0;padding:10px 14px;border:1px solid color-mix(in srgb,var(--brand) 25%,var(--rule));border-radius:11px;background:color-mix(in srgb,var(--brand-soft) 55%,var(--paper));color:var(--brand-ink);flex-wrap:wrap}
+.ccr-build-t{font:600 var(--fs-13) var(--sans);color:var(--ink)}.ccr-build-s{font:400 var(--fs-12) var(--sans);color:var(--ink-dim);margin-top:2px}
+.ccr-btn{height:30px;padding:0 12px;border-radius:8px;border:1px solid var(--rule);background:var(--paper);color:var(--ink);font:500 var(--fs-125) var(--sans);cursor:pointer;white-space:nowrap}.ccr-btn-p{border-color:var(--brand);background:var(--brand);color:#fff}
 .ccs-steps{margin:0;padding:0 0 0 18px;font:400 var(--fs-125)/1.5 var(--sans);color:var(--ink-dim)}.ccs-steps li{margin:0 0 8px}.ccs-steps strong{color:var(--ink);font-weight:600}
 .ccc-ropt{display:inline-flex;align-items:center;gap:5px;height:24px;padding:0 9px;border:1px solid var(--rule);border-radius:7px;background:var(--paper);color:var(--ink-dim);font:500 var(--fs-115) var(--sans);cursor:pointer;white-space:nowrap}.ccc-ropt[data-on="1"]{border-color:var(--brand);background:var(--brand-soft);color:var(--brand-ink)}
 .ccc-composer{flex:none;border-top:1px solid var(--rule);background:var(--paper);padding:10px 0 12px}
@@ -3373,7 +3376,7 @@ button.ccc-edited:hover{color:var(--ink)}
       <!-- ══ AI Relay project page (ai-relay.js) ══ -->
       <sc-if value="{{ showRelay }}" hint-placeholder-val="{{ false }}">
         <div class="cc-page" style="max-width:960px;margin:0 auto;padding:24px 32px 120px;animation:ccfade .25s ease">
-          <span onClick="{{ rlBack }}" style="font:500 var(--fs-125) var(--sans);color:var(--ink-dim);cursor:pointer" style-hover="color:var(--brand-ink)">← Sites</span>
+          <span onClick="{{ rlBack }}" style="font:500 var(--fs-125) var(--sans);color:var(--ink-dim);cursor:pointer" style-hover="color:var(--brand-ink)">{{ rlBackLabel }}</span>
           <sc-if value="{{ rlHasErr }}" hint-placeholder-val="{{ false }}">
             <div style="margin-top:16px;font:400 var(--fs-14) var(--sans);color:var(--ink-dim)">{{ rlErr }}</div>
           </sc-if>
@@ -3396,6 +3399,12 @@ button.ccc-edited:hover{color:var(--ink)}
               </sc-if>
             </div>
             <div style="font:400 var(--fs-13) var(--sans);color:var(--ink-dim);margin-top:6px">AI Relay · {{ rlAccount }} · {{ rlStarted }} · {{ rlSource }}</div>
+            <sc-if value="{{ rlMoved }}" hint-placeholder-val="{{ false }}">
+              <div class="ccr-build" style="margin:14px 0 0">
+                <div style="flex:1;min-width:0"><div class="ccr-build-t">The conversation moved to AI Relay</div><div class="ccr-build-s">Messages, notes and files are there. This page keeps the build's status, preview link and site.</div></div>
+                <button class="ccr-btn ccr-btn-p" onClick="{{ rlMovedGo }}">Open conversation</button>
+              </div>
+            </sc-if>
             <sc-if value="{{ rlBuilding }}" hint-placeholder-val="{{ false }}">
               <div style="margin-top:14px;padding:12px 16px;border:1px solid var(--rule);border-radius:11px;background:var(--panel-2);font:400 var(--fs-13) var(--sans);color:var(--ink-dim)">{{ rlBuildingNote }}</div>
             </sc-if>
@@ -5144,7 +5153,7 @@ button.ccc-edited:hover{color:var(--ink)}
                       <span style="flex:none;font:400 11px var(--mono);color:var(--ink-dim)">{{ r.ago }}</span>
                     </div>
                     <div class="ccc-trunc" style="font:400 var(--fs-12) var(--sans);color:var(--ink-dim);margin-top:2px;padding-right:24px">{{ r.subject }}</div>
-                    <div style="display:flex;gap:5px;margin-top:6px">
+                    <div style="display:flex;flex-wrap:wrap;gap:5px;margin-top:6px;padding-right:24px">
                       <sc-for list="{{ r.chips }}" as="ch" hint-placeholder-count="1">
                         <span style="display:inline-flex;align-items:center;height:19px;padding:0 7px;border-radius:6px;font:500 var(--fs-115) var(--sans);background:{{ ch.bg }};color:{{ ch.fg }};white-space:nowrap">{{ ch.label }}</span>
                       </sc-for>
@@ -5255,7 +5264,17 @@ button.ccc-edited:hover{color:var(--ink)}
                   <sc-if value="{{ supPeopleCanAdd }}" hint-placeholder-val="{{ false }}"><button class="ccc-ccbtn ccc-ccplus" onClick="{{ supPeopleAddStart }}" title="Let someone on your account see and reply to this conversation">+ Add a teammate</button></sc-if>
                 </div>
               </sc-if>
-              <div class="ccc-thread" ref="{{ chatThreadRef }}"></div>
+              <sc-if value="{{ relayBuildShow }}" hint-placeholder-val="{{ false }}">
+              <div class="ccr-build">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9Z"></path></svg>
+                <div style="flex:1;min-width:0"><div class="ccr-build-t">{{ relayBuildTitle }}</div><div class="ccr-build-s">{{ relayBuildText }}</div></div>
+                <sc-if value="{{ relayBuildDetails }}" hint-placeholder-val="{{ false }}"><button class="ccr-btn" onClick="{{ relayBuildDetailsGo }}" title="Status, preview link and site for this build">Build details</button></sc-if>
+                <sc-if value="{{ relayBuildPreview }}" hint-placeholder-val="{{ false }}"><button class="ccr-btn" onClick="{{ relayBuildPreviewGo }}">Open preview ↗</button></sc-if>
+                <sc-if value="{{ relayBuildSite }}" hint-placeholder-val="{{ false }}"><button class="ccr-btn ccr-btn-p" onClick="{{ relayBuildSiteGo }}">Manage site</button></sc-if>
+                <sc-if value="{{ relayBuildCanLaunch }}" hint-placeholder-val="{{ false }}"><button class="ccr-btn ccr-btn-p" onClick="{{ relayBuildLaunch }}">{{ relayBuildLaunchLabel }}</button></sc-if>
+              </div>
+            </sc-if>
+            <div class="ccc-thread" ref="{{ chatThreadRef }}"></div>
             </sc-if>
             <sc-if value="{{ supComposer }}" hint-placeholder-val="{{ false }}">
               <div class="ccc-composer">
@@ -10960,6 +10979,16 @@ button.ccc-edited:hover{color:var(--ink)}
                   <button class="ccc-ccbtn" onClick="{{ chatCcCancel }}">Cancel</button>
                 </sc-if>
                 <sc-if value="{{ chatCcCanAdd }}" hint-placeholder-val="{{ false }}"><button class="ccc-ccbtn ccc-ccplus" onClick="{{ chatCcStart }}" title="Add a teammate of the customer, or Cc someone on the reply emails">+ Add</button></sc-if>
+              </div>
+            </sc-if>
+            <sc-if value="{{ relayBuildShow }}" hint-placeholder-val="{{ false }}">
+              <div class="ccr-build">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9Z"></path></svg>
+                <div style="flex:1;min-width:0"><div class="ccr-build-t">{{ relayBuildTitle }}</div><div class="ccr-build-s">{{ relayBuildText }}</div></div>
+                <sc-if value="{{ relayBuildDetails }}" hint-placeholder-val="{{ false }}"><button class="ccr-btn" onClick="{{ relayBuildDetailsGo }}" title="Status, preview link and site for this build">Build details</button></sc-if>
+                <sc-if value="{{ relayBuildPreview }}" hint-placeholder-val="{{ false }}"><button class="ccr-btn" onClick="{{ relayBuildPreviewGo }}">Open preview ↗</button></sc-if>
+                <sc-if value="{{ relayBuildSite }}" hint-placeholder-val="{{ false }}"><button class="ccr-btn ccr-btn-p" onClick="{{ relayBuildSiteGo }}">Manage site</button></sc-if>
+                <sc-if value="{{ relayBuildCanLaunch }}" hint-placeholder-val="{{ false }}"><button class="ccr-btn ccr-btn-p" onClick="{{ relayBuildLaunch }}">{{ relayBuildLaunchLabel }}</button></sc-if>
               </div>
             </sc-if>
             <div class="ccc-thread" ref="{{ chatThreadRef }}"></div>

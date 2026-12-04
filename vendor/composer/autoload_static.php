@@ -261,6 +261,8 @@ class ComposerStaticInit9f7509cc1c55bc410ccf6f05510f2050
         'CaptainCore\\ActivityLogs' => __DIR__ . '/../..' . '/app/ActivityLogs.php',
         'CaptainCore\\AdminWatches' => __DIR__ . '/../..' . '/app/AdminWatches.php',
         'CaptainCore\\AiRelay' => __DIR__ . '/../..' . '/app/AiRelay.php',
+        'CaptainCore\\AiRelayCLI' => __DIR__ . '/../..' . '/app/AiRelayCLI.php',
+        'CaptainCore\\AiRelayChat' => __DIR__ . '/../..' . '/app/AiRelayChat.php',
         'CaptainCore\\AiRelayMessages' => __DIR__ . '/../..' . '/app/AiRelayMessages.php',
         'CaptainCore\\AiRelayProjects' => __DIR__ . '/../..' . '/app/AiRelayProjects.php',
         'CaptainCore\\Captures' => __DIR__ . '/../..' . '/app/Captures.php',

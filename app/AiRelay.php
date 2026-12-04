@@ -314,8 +314,17 @@ class AiRelay {
 			return $sent;
 		}
 
+		// The thread lives on as an AI Relay conversation (AiRelayChat).
+		$project         = AiRelayProjects::get( $project_id );
+		$conversation_id = AiRelayChat::bridge( $project );
+		if ( is_wp_error( $conversation_id ) ) {
+			Mailer::send_ai_relay_staff_notice( $project, $sent, true );
+		} else {
+			$conversation = ChatConversations::get( $conversation_id );
+			Chat::emit( 'conversation.created', Chat::present_conversation( $conversation, false ) );
+			Mailer::send_relay_staff_notice( $conversation, [ 'body' => $body, 'attachments' => array_keys( $staged ) ], true );
+		}
 		$project = AiRelayProjects::get( $project_id );
-		Mailer::send_ai_relay_staff_notice( $project, $sent, true );
 
 		return [ 'success' => true, 'project' => self::project_for_view( $project, $user_id ) ];
 	}
@@ -395,6 +404,9 @@ class AiRelay {
 		}
 		if ( $project->status === 'launched' ) {
 			return new \WP_Error( 'launched', 'This site has launched. Reach us through support from here on.', [ 'status' => 400 ] );
+		}
+		if ( ! empty( $project->chat_conversation_id ) ) {
+			return new \WP_Error( 'moved', 'This thread moved to AI Relay. Reply there.', [ 'status' => 409, 'conversation_id' => (int) $project->chat_conversation_id ] );
 		}
 		$is_admin = ( new User( $user_id, true ) )->is_admin();
 		$author   = $is_admin ? ( $internal ? 'internal' : 'staff' ) : 'customer';
@@ -1199,6 +1211,8 @@ class AiRelay {
 			// 'none' for existing-site builds, which are never charged.
 			'billing'         => $free ? 'none' : 'launch',
 			'price'           => $free ? 0.0 : (float) self::launch_plan()->price,
+			// Its thread, once it moved onto Chat (AiRelayChat::bridge).
+			'chat_conversation_id' => (int) ( $project->chat_conversation_id ?? 0 ),
 		];
 		if ( $is_admin || $project->status === 'launched' ) {
 			$view['site_id'] = (int) $project->site_id;
@@ -1224,6 +1238,20 @@ class AiRelay {
 			$view['hidden']             = $hidden > 0 && $hidden >= $view['last_post_id'];
 		}
 		return $view;
+	}
+
+	/** What launching $project costs: 0 for an existing-site build. */
+	public static function price_for( $project ) {
+		return self::is_free( $project ) ? 0.0 : (float) self::launch_plan()->price;
+	}
+
+	/** Where a project thread's file is stored (AiRelayChat copies it to Chat). */
+	public static function file_path( $project, array $file ) {
+		$id = (string) ( $file['id'] ?? '' );
+		if ( $id === '' || ! preg_match( '/^[A-Za-z0-9_-]+$/', $id ) || empty( $project->storage_key ) ) {
+			return '';
+		}
+		return self::stored( self::dir_path( 'projects/' . $project->storage_key ), $id, (string) ( $file['ext'] ?? '' ) );
 	}
 
 	public static function public_file( $file ) {

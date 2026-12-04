@@ -49,6 +49,8 @@ Object.assign(Component.prototype, {
       rel.loading = false;
       if (!p || p.code) { rel.err = (p && p.message) || 'Project not found.'; this.setState({}); return; }
       rel.data = p;
+      // The thread moved onto Chat: customers go straight to it.
+      if (p.chat_conversation_id && (window.CC_BOOT || {}).dcRole !== 'operator') { this.openRelay(p.chat_conversation_id); return; }
       this.setState({ rlStatus: p.status, rlPreview: p.preview_url || '', rlSite: p.site_id ? String(p.site_id) : '' });
     }).catch(() => { if (this._relay === rel) { rel.loading = false; rel.err = 'Could not load this project.'; this.setState({}); } });
   },
@@ -142,7 +144,7 @@ Object.assign(Component.prototype, {
       { label: 'Open project', act: () => this.openRelayProject(p.id) },
       ...(p.preview_url ? [{ label: 'Open preview', act: () => this.safeOpen(p.preview_url) }] : []),
       ...(p.site_id ? [{ label: 'Open site', act: () => this.openSite(String(p.site_id)) }] : []),
-      { label: 'Copy project link', act: () => this.ctxCopy(location.origin + '/account/ai-relay/' + p.id, 'Project link') },
+      { label: 'Copy project link', act: () => this.ctxCopy(location.origin + '/account/ai-relay/projects/' + p.id, 'Project link') },
       ...(p.user_email ? [{ label: 'Copy customer email', act: () => this.ctxCopy(p.user_email, 'Customer email') }] : []),
       p.hidden ? { label: 'Show again', act: () => this.relayHide(p, false) }
                : { label: 'Hide until next post', act: () => this.relayHide(p, true) }
@@ -182,6 +184,42 @@ Object.assign(Component.prototype, {
     }).catch(() => { this.setState({ rlLaunching: false }); this.updateToast(tid, 'Launch failed', { kind: 'error' }); });
   },
 
+  // Launch a new-site build from its AI Relay conversation (the build card).
+  async relayLaunchBuild(conv) {
+    const b = conv && conv.build;
+    if (!b || this._rlBuildLaunching) return;
+    const free = !b.price;
+    const name = conv.subject || 'this site';
+    const ok = await this.uiConfirm(free
+      ? 'Launch ' + name + '? There is no charge. We will take it live and let you know.'
+      : 'Launch ' + name + '? Your card on file is charged $' + Math.round(b.price) + ' now for one year of hosting, and the site moves into your account.', { label: 'Launch', danger: false });
+    if (!ok) return;
+    this._rlBuildLaunching = true; this.setState({});
+    const tid = this.toast('Launching…', { kind: 'loading' });
+    this.api('/ai-relay/projects/' + b.project_id + '/launch', { method: 'POST' }).then(res => {
+      this._rlBuildLaunching = false;
+      if (res && res.code === 'payment_pending') { this.updateToast(tid, res.message, { kind: 'info', timeout: 8000 }); return; }
+      if (!res || res.code) { this.updateToast(tid, (res && res.message) || 'Launch failed', { kind: 'error', timeout: 8000 }); this.setState({}); return; }
+      this.updateToast(tid, free ? 'Thanks. We will take ' + name + ' live and let you know.' : name + ' is live', { kind: 'success' });
+      if (this._chat && this._chat.id === conv.id) this.chatLoadConv(conv.id, true);
+      this.loadSites && this.loadSites();
+    }).catch(() => { this._rlBuildLaunching = false; this.updateToast(tid, 'Launch failed', { kind: 'error' }); this.setState({}); });
+  },
+
+  // A legacy /ai-relay/<project id> link (emails before the move to Chat):
+  // open the project's conversation, else its project page. False when it
+  // is not a project either.
+  relayLegacy(id) {
+    if (this._rlLegacyTried === String(id)) return false;
+    this._rlLegacyTried = String(id);
+    this.api('/ai-relay/projects/' + id).then(p => {
+      if (!p || p.code) return;
+      if (p.chat_conversation_id) { this.openRelay(p.chat_conversation_id); history.replaceState(null, '', this.pathForState()); }
+      else this.openRelayProject(id);
+    }).catch(() => {});
+    return true;
+  },
+
   relayVals(s) {
     const boot = window.CC_BOOT || {};
     const isOp = boot.dcRole === 'operator';
@@ -202,7 +240,8 @@ Object.assign(Component.prototype, {
     const out = { rlShow: false, rlRows: [], rlWaitShow: false, rlHasWait: false, rlWaitRows: [], rlHasHidden: false, rlHidOpen: false, rlHidRows: [], showRelay: s.route === 'relayProject' };
     if (this._hydrated && s.route === 'sites' && this._relayProjects === undefined && !this._rlLoading)
       setTimeout(() => this.loadRelayProjects(), 0);
-    const all = (this._relayProjects || []).filter(p => p.status === 'building' || p.status === 'preview');
+    // Projects on Chat show in AI Relay instead (chat_conversation_id).
+    const all = (this._relayProjects || []).filter(p => (p.status === 'building' || p.status === 'preview') && !p.chat_conversation_id);
     // Operators only get a card for a build that needs them: the customer
     // spoke last (or nobody has yet). Builds waiting on the customer (staff
     // spoke last, so whatever they sent was answered) shrink to one line.
@@ -250,7 +289,8 @@ Object.assign(Component.prototype, {
     const free = !!(p && p.billing === 'none');
 
     return Object.assign(out, {
-      rlBack: () => { this.setState({ route: 'sites' }); },
+      rlBack: () => { if (p && p.chat_conversation_id) this.openRelay(p.chat_conversation_id); else this.setState({ route: 'sites' }); },
+      rlBackLabel: p && p.chat_conversation_id ? '← AI Relay' : '← Sites',
       rlLoading: !!(rel && rel.loading), rlErr: rel ? rel.err : '', rlHasErr: !!(rel && rel.err),
       rlReady: !!p,
       rlName: p ? p.name : '', rlAccount: p ? p.account : '',
@@ -290,7 +330,9 @@ Object.assign(Component.prototype, {
         videos: (m.files || []).filter(f => f.video).map(f => ({ src: fileHref(f) + '&inline=1#t=0.1', on: true })),
         hasVideos: (m.files || []).some(f => f.video)
       })),
-      rlCanPost: !!open,
+      rlCanPost: !!open && !(p && p.chat_conversation_id),
+      rlMoved: !!(p && p.chat_conversation_id),
+      rlMovedGo: () => p && this.openRelay(p.chat_conversation_id),
       rlBody: s.rlBody || '', onRlBody: e => this.setState({ rlBody: e.target.value }),
       rlFileRef: el => this.relayBindFile(el),
       rlPick: () => { if (this._rlFileEl) this._rlFileEl.click(); },

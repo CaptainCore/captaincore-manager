@@ -145,6 +145,9 @@ Object.assign(Component.prototype, {
     this.api('/chat/conversations/' + id).then(r => {
       if (c.id !== id) return;
       c.convLoading = false;
+      // AI Relay opened on an id that is not a relay conversation: maybe a
+      // legacy project link (ai-relay.js relayLegacy).
+      if (!quiet && c.kind === 'relay' && (!r || r.code || (r.conversation && r.conversation.kind !== 'relay')) && this.relayLegacy && this.relayLegacy(id)) return;
       if (!r || r.code || !r.conversation) {
         // A teammate who left, or was taken off, a shared conversation.
         if (quiet && r && r.code === 'not_found' && !this.chatBoot().operator) { this.chatDropConv(id); return; }
@@ -2799,6 +2802,7 @@ Object.assign(Component.prototype, {
       const chips = relay ? [statusChip(x)] : isOp && c.filter === 'open' && x.status === 'open' && !x.waiting_since ? [] : [statusChip(x)];
       if (relay && x.pinned) chips.push({ label: '📌 Pinned', bg: 'var(--panel-2)', fg: 'var(--ink-dim)' });
       if (relay && x.site_name) chips.push({ label: x.site_name, bg: 'var(--panel-2)', fg: 'var(--ink-dim)' });
+      if (relay && x.build) chips.push({ label: 'New site · ' + x.build.status_label, bg: x.build.status === 'preview' ? 'var(--ok-soft)' : 'var(--panel-2)', fg: x.build.status === 'preview' ? 'color-mix(in srgb,var(--ok) 75%,var(--ink))' : 'var(--ink-dim)' });
       if (isOp && x.guest) chips.push({ label: 'Guest', bg: 'var(--panel-2)', fg: 'var(--ink-dim)' });
       if (isOp && x.triaged) chips.push({ label: 'Triaged by Grok Bot', bg: 'color-mix(in srgb,#7c5cff 12%,transparent)', fg: 'color-mix(in srgb,#7c5cff 80%,var(--ink))' });
       if (isOp && x.draft) chips.push({ label: x.draft === 'note' ? 'Draft note' : 'Draft reply', bg: 'color-mix(in srgb,var(--ok) 13%,transparent)', fg: 'color-mix(in srgb,var(--ok) 70%,var(--ink))' });
@@ -3093,6 +3097,21 @@ Object.assign(Component.prototype, {
       supRelaySide: relay, supChatSide: !relay,
       supThisLabel: relay ? 'This request' : 'This conversation',
       supPinnedClosed: relay && !!conv && conv.pinned && conv.status === 'closed',
+      // A new-site build's card above the thread (AiRelayChat::build).
+      relayBuildShow: relay && !!(conv && conv.build),
+      relayBuildTitle: conv && conv.build ? 'New site · ' + conv.build.status_label : '',
+      relayBuildText: !(conv && conv.build) ? '' : conv.build.status === 'building' ? 'We are building it. You can follow along and send changes here.'
+        : conv.build.status === 'preview' ? (isOp ? 'Preview is out to the customer.' : 'Have a look at the preview. Ask for changes here, or launch it when you are happy.')
+        : conv.build.status === 'launched' ? 'Live.' : '',
+      relayBuildPreview: !!(conv && conv.build && conv.build.preview_url),
+      relayBuildPreviewGo: () => conv && conv.build && window.open(conv.build.preview_url, '_blank', 'noopener'),
+      relayBuildCanLaunch: !!(conv && conv.build && conv.build.status === 'preview' && !isOp && conv.customer_user_id === cb.userId),
+      relayBuildLaunchLabel: this._rlBuildLaunching ? 'Launching…' : conv && conv.build && conv.build.price ? 'Launch · $' + Math.round(conv.build.price) + '/year' : 'Launch · No charge',
+      relayBuildLaunch: () => this.relayLaunchBuild(conv),
+      relayBuildSite: !!(conv && conv.build && conv.build.site_id && conv.build.status === 'launched'),
+      relayBuildSiteGo: () => conv && conv.build && this.openSite(String(conv.build.site_id)),
+      relayBuildDetails: isOp && !!(conv && conv.build),
+      relayBuildDetailsGo: () => conv && conv.build && this.openRelayProject(conv.build.project_id),
       supEmailText: relay ? 'Every reply we send arrives by email too. Answer the email and it lands here in the same request.'
         : 'When you\'re away we email our replies. Answer the email and it lands here in the same conversation.',
       supNewDraft: !!(c.newDraft && !c.id), supComposer: !!conv || !!(c.newDraft && !c.id),

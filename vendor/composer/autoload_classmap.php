@@ -135,6 +135,8 @@ return array(
     'CaptainCore\\ActivityLogs' => $baseDir . '/app/ActivityLogs.php',
     'CaptainCore\\AdminWatches' => $baseDir . '/app/AdminWatches.php',
     'CaptainCore\\AiRelay' => $baseDir . '/app/AiRelay.php',
+    'CaptainCore\\AiRelayCLI' => $baseDir . '/app/AiRelayCLI.php',
+    'CaptainCore\\AiRelayChat' => $baseDir . '/app/AiRelayChat.php',
     'CaptainCore\\AiRelayMessages' => $baseDir . '/app/AiRelayMessages.php',
     'CaptainCore\\AiRelayProjects' => $baseDir . '/app/AiRelayProjects.php',
     'CaptainCore\\Captures' => $baseDir . '/app/Captures.php',

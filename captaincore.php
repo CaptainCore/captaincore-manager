@@ -199,6 +199,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 	WP_CLI::add_command( 'captaincore orphan-rows', 'CaptainCore\OrphanRowsCLI' );
 	WP_CLI::add_command( 'captaincore malware-findings', 'CaptainCore\MalwareFindingsCLI' );
 	WP_CLI::add_command( 'captaincore chat', 'CaptainCore\ChatCLI' );
+	WP_CLI::add_command( 'captaincore ai-relay', 'CaptainCore\AiRelayCLI' );
 	WP_CLI::add_command( 'captaincore restart-php', 'CaptainCore\RestartPhpCLI' );
 	WP_CLI::add_command( 'captaincore status', 'CaptainCore\StatusPageCLI' );
 }
