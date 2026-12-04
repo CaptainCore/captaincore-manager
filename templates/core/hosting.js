@@ -385,7 +385,7 @@ Object.assign(Component.prototype, {
       onHostPpUser: e => set(cc => { cc.password_protect.username = e.target.value; }),
       hostPpPass: (c.password_protect && c.password_protect.password) || '',
       onHostPpPass: e => set(cc => { cc.password_protect.password = e.target.value; }),
-      hostPpPassPh: c.password_protect && c.password_protect.has_password ? 'Password saved; type to change it' : 'Password (8+ characters)',
+      hostPpPassPh: c.password_protect && c.password_protect.has_password ? (c.password_protect.has_copy === false ? 'Retype it so magic login can pass it' : 'Password saved; type to change it') : 'Password (8+ characters)',
       // Tools
       // A plain site (HTML files, no WordPress) has no debug switch or page cache.
       hostWp: d.stack !== 'plain',

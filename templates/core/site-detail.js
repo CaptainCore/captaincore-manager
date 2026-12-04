@@ -407,7 +407,7 @@ Object.assign(Component.prototype, {
       if (typeof url === 'string' && /^https?:\/\//i.test(url.trim())) {
         this.safeOpen(url.trim());
         this.updateToast(tid, 'Opened WordPress admin', { kind: 'success' });
-      } else { console.warn('magiclogin unexpected response', url); this.updateToast(tid, 'Could not sign in', { kind: 'error' }); }
+      } else { console.warn('magiclogin unexpected response', url); this.updateToast(tid, (url && url.code && url.message) ? url.message : 'Could not sign in', { kind: 'error' }); }
     }).catch(err => { console.warn('magiclogin failed', err); this.updateToast(tid, 'Could not sign in', { kind: 'error' }); });
   },
 

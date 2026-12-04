@@ -281,18 +281,23 @@ class HostConfigs extends DB {
 		}
 
 		// Password protection (HTTP basic auth at the edge). A new password
-		// arrives as `password` and is stored only as a bcrypt hash.
+		// arrives as `password`. The edge gets a bcrypt hash; the Manager also
+		// keeps it encrypted (`password_secret`, see seal()) so its own requests
+		// to the site, such as magic login, can pass the edge. Neither ever
+		// reaches the browser, and the secret never reaches the edge.
 		$pp       = (array) ( $in['password_protect'] ?? [] );
 		$previous = self::latest( $environment_id );
 		$prev_pp  = $previous ? ( json_decode( $previous->config, true )['password_protect'] ?? [] ) : [];
 		$enabled  = ! empty( $pp['enabled'] );
 		$user     = trim( (string) ( $pp['username'] ?? '' ) );
 		$hash     = (string) ( $pp['password_hash'] ?? '' );
+		$secret   = (string) ( $prev_pp['password_secret'] ?? '' ); // never accepted from the input either
 		if ( ! empty( $pp['password'] ) ) {
 			if ( strlen( (string) $pp['password'] ) < 8 ) {
 				return new \WP_Error( 'invalid', 'The password must be at least 8 characters.', [ 'status' => 400 ] );
 			}
-			$hash = password_hash( (string) $pp['password'], PASSWORD_BCRYPT );
+			$hash   = password_hash( (string) $pp['password'], PASSWORD_BCRYPT );
+			$secret = self::seal( (string) $pp['password'] );
 		} elseif ( $hash !== ( $prev_pp['password_hash'] ?? '' ) ) {
 			$hash = (string) ( $prev_pp['password_hash'] ?? '' ); // never accept a hash from the browser
 		}
@@ -305,6 +310,9 @@ class HostConfigs extends DB {
 			}
 		}
 		$out['password_protect'] = [ 'enabled' => $enabled, 'username' => $user, 'password_hash' => $hash ];
+		if ( $hash !== '' && $secret !== '' ) {
+			$out['password_protect']['password_secret'] = $secret;
+		}
 		$out['debug']            = ! empty( $in['debug'] );
 		// Hidden from search engines unless turned off (new sites start on a
 		// temporary domain): X-Robots-Tag at the edge + blog_public 0.
@@ -432,7 +440,10 @@ class HostConfigs extends DB {
 	public static function for_browser( $config ) {
 		$config['password_protect'] = $config['password_protect'] ?? [ 'enabled' => false, 'username' => '', 'password_hash' => '' ];
 		$config['password_protect']['has_password'] = ! empty( $config['password_protect']['password_hash'] );
-		unset( $config['password_protect']['password_hash'] );
+		// False for a password saved before the Manager kept its own copy:
+		// magic login cannot pass the edge until it is typed again.
+		$config['password_protect']['has_copy']     = ! empty( $config['password_protect']['password_secret'] );
+		unset( $config['password_protect']['password_hash'], $config['password_protect']['password_secret'] );
 		$config['redirects'] = $config['redirects'] ?? [];
 		$config['ip_deny']   = $config['ip_deny'] ?? [];
 		$config['debug']     = ! empty( $config['debug'] );
@@ -468,6 +479,65 @@ class HostConfigs extends DB {
 			}
 		}
 		return $taken;
+	}
+
+	/** The config as the edge (`host apply`) gets it: everything but the Manager's own password copy. */
+	public static function for_edge( $config ) {
+		unset( $config['password_protect']['password_secret'] );
+		return $config;
+	}
+
+	/**
+	 * Encrypt a secret the Manager must read back (the edge password). The key
+	 * comes from wp-config's salts, so a database copy alone cannot open it;
+	 * new salts make old secrets unreadable, which only means the password
+	 * has to be saved again.
+	 */
+	private static function seal( $plain ) {
+		$nonce = random_bytes( SODIUM_CRYPTO_SECRETBOX_NONCEBYTES );
+		return 'v1:' . base64_encode( $nonce . sodium_crypto_secretbox( (string) $plain, $nonce, self::secret_key() ) );
+	}
+
+	private static function unseal( $sealed ) {
+		if ( strpos( (string) $sealed, 'v1:' ) !== 0 ) {
+			return '';
+		}
+		$raw = base64_decode( substr( $sealed, 3 ), true );
+		if ( $raw === false || strlen( $raw ) <= SODIUM_CRYPTO_SECRETBOX_NONCEBYTES ) {
+			return '';
+		}
+		$plain = sodium_crypto_secretbox_open( substr( $raw, SODIUM_CRYPTO_SECRETBOX_NONCEBYTES ), substr( $raw, 0, SODIUM_CRYPTO_SECRETBOX_NONCEBYTES ), self::secret_key() );
+		return $plain === false ? '' : $plain;
+	}
+
+	private static function secret_key() {
+		return hash_hmac( 'sha256', 'captaincore-host-config-secret', wp_salt( 'secure_auth' ), true );
+	}
+
+	/**
+	 * The edge's basic auth for an environment's own requests, when password
+	 * protection is on: [ 'state' => 'off' ], [ 'state' => 'ok', 'header' =>
+	 * 'Basic …', 'hostnames' => [...] ], or [ 'state' => 'missing' ] when the
+	 * password was saved before the Manager kept a copy (or the salts changed).
+	 */
+	public static function basic_auth( $environment ) {
+		if ( ! $environment || ! (int) ( $environment->server_id ?? 0 ) ) {
+			return [ 'state' => 'off' ];
+		}
+		$config = self::current( $environment );
+		$pp     = (array) ( $config['password_protect'] ?? [] );
+		if ( empty( $pp['enabled'] ) || empty( $pp['password_hash'] ) ) {
+			return [ 'state' => 'off' ];
+		}
+		$plain = self::unseal( $pp['password_secret'] ?? '' );
+		if ( $plain === '' || ! password_verify( $plain, (string) $pp['password_hash'] ) ) {
+			return [ 'state' => 'missing' ];
+		}
+		return [
+			'state'     => 'ok',
+			'header'    => 'Basic ' . base64_encode( $pp['username'] . ':' . $plain ),
+			'hostnames' => self::hostnames( $config ),
+		];
 	}
 
 	/** Every hostname a config serves (domains plus their www aliases). */

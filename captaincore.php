@@ -1301,7 +1301,7 @@ function captaincore_api_func( WP_REST_Request $request ) {
 		return [
 			'own_server' => true,
 			'revision'   => $last ? (int) $last->revision : 0,
-			'config'     => $config,
+			'config'     => CaptainCore\HostConfigs::for_edge( $config ),
 			'hostnames'  => CaptainCore\HostConfigs::hostnames( $config ),
 			'primary'    => array_values( array_filter( $config['domains'], function ( $d ) { return ! empty( $d['primary'] ); } ) )[0]['name'] ?? '',
 			'image'      => CaptainCore\HostConfigs::PHP_IMAGES[ $config['php']['version'] ] ?? '',
@@ -6814,9 +6814,16 @@ function captaincore_site_magiclogin_func( $request ) {
 		}
 	}
 
+	// Password protection at our edge (HTTP basic auth) answers 401 before
+	// WordPress sees the request, so pass it with the password the Manager
+	// keeps. Only to a hostname that environment's config serves.
+	$basic_auth  = CaptainCore\HostConfigs::basic_auth( $environment );
+	$target_host = strtolower( (string) wp_parse_url( $target_url, PHP_URL_HOST ) );
+	$auth_header = ( $basic_auth['state'] === 'ok' && in_array( $target_host, array_map( 'strtolower', $basic_auth['hostnames'] ), true ) ) ? $basic_auth['header'] : '';
+
 	// Signed per attempt: the helper rejects a timestamp older than 30s, and
 	// a helper install between attempts can take longer than that.
-	$request_login = function () use ( $environment, $login, $target_url ) {
+	$request_login = function () use ( $environment, $login, $target_url, $auth_header ) {
 		$timestamp = time();
 		$args      = [
 			"timeout" => 45,
@@ -6828,6 +6835,9 @@ function captaincore_site_magiclogin_func( $request ) {
 				] ),
 			"method"    => 'POST',
 		];
+		if ( $auth_header !== '' ) {
+			$args["headers"] = [ 'Authorization' => $auth_header ];
+		}
 		// This is the one request that carries a token capable of minting an admin
 		// session and receives a working login URL back, so it verifies TLS like
 		// every other outbound call - relaxed only under the debug constant.
@@ -6859,6 +6869,12 @@ function captaincore_site_magiclogin_func( $request ) {
 		if ( is_wp_error( $response ) ) {
 			return new WP_Error( 'magiclogin_failed', $response->get_error_message(), [ 'status' => 502 ] );
 		}
+	}
+	if ( wp_remote_retrieve_response_code( $response ) === 401 ) {
+		if ( $basic_auth['state'] === 'missing' ) {
+			return new WP_Error( 'magiclogin_password_protected', 'This site is password protected, and CaptainCore does not have a copy of that password yet. Save the password again under Hosting, Access so magic login can pass it.', [ 'status' => 409 ] );
+		}
+		return new WP_Error( 'magiclogin_password_protected', 'This site is password protected, and the password CaptainCore has was refused.', [ 'status' => 409 ] );
 	}
 	$login_url = trim( wp_remote_retrieve_body( $response ) );
 	return $login_url;
