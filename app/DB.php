@@ -10,7 +10,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 class DB {
 
     /** Schema level this build expects. Bump when a migration is added. */
-    const REQUIRED_VERSION = 85;
+    const REQUIRED_VERSION = 86;
 
     private static function _table() {
         global $wpdb;
@@ -1924,6 +1924,32 @@ class DB {
         PRIMARY KEY  (status_subscriber_id),
         UNIQUE KEY email (email),
         KEY user_id (user_id),
+        KEY status (status)
+        ) $charset_collate;";
+
+        dbDelta($sql);
+
+        // v86: DNS zones copied to a second provider (app/DnsReplica.php), one row
+        // per provider + zone name. domain_id is 0 for zones the domains table lacks.
+        $sql = "CREATE TABLE `{$wpdb->base_prefix}captaincore_dns_replicas` (
+            dns_replica_id bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT,
+            provider varchar(40) NOT NULL DEFAULT 'route53',
+            name varchar(191) NOT NULL DEFAULT '',
+            domain_id bigint(20) UNSIGNED NOT NULL DEFAULT 0,
+            source_remote_id varchar(64) NOT NULL DEFAULT '',
+            remote_zone_id varchar(64) NOT NULL DEFAULT '',
+            status varchar(20) NOT NULL DEFAULT 'pending',
+            record_sets int(10) UNSIGNED NOT NULL DEFAULT 0,
+            desired_hash varchar(64) NOT NULL DEFAULT '',
+            anames text,
+            skipped text,
+            last_error text,
+            last_synced_at datetime DEFAULT NULL,
+            created_at datetime NOT NULL,
+            updated_at datetime NOT NULL,
+        PRIMARY KEY  (dns_replica_id),
+        UNIQUE KEY provider_name (provider,name),
+        KEY domain_id (domain_id),
         KEY status (status)
         ) $charset_collate;";
 

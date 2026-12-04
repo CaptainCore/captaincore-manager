@@ -268,14 +268,15 @@ Object.assign(Component.prototype, {
 
   PROVIDER_TYPES: [
     ['kinsta', 'Hosting - Kinsta'], ['wpengine', 'Hosting - WP Engine'], ['rocketdotnet', 'Hosting - Rocket.net'],
-    ['gridpane', 'Hosting - GridPane'], ['ovh', 'Servers - OVHcloud'], ['vultr', 'Servers - Vultr'], ['constellix', 'DNS - Constellix'], ['hoverdotcom', 'Domain - Hover.com'],
+    ['gridpane', 'Hosting - GridPane'], ['ovh', 'Servers - OVHcloud'], ['vultr', 'Servers - Vultr'], ['constellix', 'DNS - Constellix'], ['route53', 'DNS - Amazon Route 53'], ['hoverdotcom', 'Domain - Hover.com'],
     ['spaceship', 'Domain - Spaceship'], ['mailgun', 'Email - Mailgun'], ['forwardemail', 'Email - Forward Email'],
     ['fathom', 'Analytics - Fathom'], ['intercom', 'Live chat - Intercom'], ['envato', 'Marketplace - Envato']
   ],
 
   // Credential names a provider type reads, offered when the type is picked.
   PROVIDER_CRED_NAMES: {
-    constellix: ['api_key', 'secret_key', 'expires']
+    constellix: ['api_key', 'secret_key', 'expires'],
+    route53: ['access_key_id', 'secret_access_key', 'delegation_set_id', 'nameservers']
   },
 
   openProviderReal(p) {

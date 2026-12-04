@@ -1,0 +1,614 @@
+<?php
+
+namespace CaptainCore;
+
+// Exit if accessed directly.
+if ( ! defined( 'ABSPATH' ) ) {
+	exit;
+}
+
+/**
+ * Copies DNS zones from Constellix (the live provider) to Route 53 (the
+ * replica), so the white-label name servers can later be pointed at Route 53
+ * with both providers answering identically.
+ *
+ * The replica is one-way and idempotent: translate() turns a Constellix
+ * record list into Route 53 record sets, sync() diffs those against what the
+ * Route 53 zone holds and sends only the difference. Running it twice changes
+ * nothing; running it after a Constellix edit carries that edit over.
+ *
+ * What does not carry over as-is:
+ * - ANAME (apex alias): Route 53 aliases only reach AWS resources, so the
+ *   target is resolved here and written as A/AAAA, with the targets kept on
+ *   the replica row for refresh_anames().
+ * - HTTP (Constellix URL redirect): no DNS equivalent anywhere; kept in
+ *   `skipped` until a redirect host takes them over.
+ * - Disabled records or values, and non-standard modes (failover, pools):
+ *   skipped and listed.
+ * - The zone's own apex NS: replaced by the white-label name servers.
+ */
+class DnsReplica {
+
+	const ANAME_TTL = 300;
+
+	/* ------------------------------------------------------------------
+	 * Settings
+	 * ------------------------------------------------------------------ */
+
+	/**
+	 * The white-label name servers (no trailing dot), from the route53 row's
+	 * `nameservers` credential (comma separated), else ns1-4 of the domain in
+	 * CAPTAINCORE_CONSTELLIX_SOA_NAME.
+	 */
+	public static function nameservers() {
+		$list = Providers\Route53::credentials( 'nameservers' );
+		if ( $list ) {
+			return array_values( array_filter( array_map( function ( $n ) {
+				return rtrim( strtolower( trim( $n ) ), '.' );
+			}, explode( ',', $list ) ) ) );
+		}
+		$soa    = defined( 'CAPTAINCORE_CONSTELLIX_SOA_NAME' ) ? CAPTAINCORE_CONSTELLIX_SOA_NAME : 'ns1.anchor.host';
+		$domain = preg_replace( '~^[^.]+\.~', '', rtrim( $soa, '.' ) );
+		return [ "ns1.$domain", "ns2.$domain", "ns3.$domain", "ns4.$domain" ];
+	}
+
+	public static function delegation_set_id() {
+		return Remote\Route53::strip_id( (string) Providers\Route53::credentials( 'delegation_set_id' ) );
+	}
+
+	/* ------------------------------------------------------------------
+	 * Translation
+	 * ------------------------------------------------------------------ */
+
+	public static function fqdn( $name, $zone ) {
+		$zone = rtrim( strtolower( $zone ), '.' );
+		$name = strtolower( trim( (string) $name ) );
+		$name = rtrim( $name, '.' );
+		if ( $name === '' || $name === '@' ) {
+			return "$zone.";
+		}
+		// Constellix names are always relative, even one that already ends in
+		// the zone: "m.example.com" in example.com is served as
+		// m.example.com.example.com (checked against ns1 on 2026-12-03). The
+		// replica copies what is served, mistakes included.
+		return "$name.$zone.";
+	}
+
+	/**
+	 * A target as the zone file means it: dotted is absolute, '@' or empty is
+	 * the apex, anything else is relative to the zone (BIND semantics).
+	 */
+	public static function qualify( $target, $zone ) {
+		$target = trim( (string) $target );
+		if ( $target === '' || $target === '@' ) {
+			return rtrim( strtolower( $zone ), '.' ) . '.';
+		}
+		if ( str_ends_with( $target, '.' ) ) {
+			return $target;
+		}
+		return $target . '.' . rtrim( strtolower( $zone ), '.' ) . '.';
+	}
+
+	/**
+	 * A TXT value as Route 53 wants it: one or more quoted strings of at most
+	 * 255 characters. Constellix hands back the quoted form ("v=spf1 …"),
+	 * sometimes several strings; an unquoted value is one string.
+	 */
+	public static function txt_value( $value ) {
+		$value = trim( (string) $value );
+		$parts = [];
+		if ( $value !== '' && $value[0] === '"' && preg_match_all( '~"((?:[^"\\\\]|\\\\.)*)"~s', $value, $m ) ) {
+			foreach ( $m[1] as $quoted ) {
+				$parts[] = preg_replace( '~\\\\(["\\\\])~', '$1', $quoted );
+			}
+		} else {
+			$parts[] = $value;
+		}
+		$text   = implode( '', $parts );
+		$chunks = $text === '' ? [ '' ] : str_split( $text, 255 );
+		// Keep the original split when every part already fits: a DKIM key
+		// split by its author is served the same way.
+		if ( count( $parts ) > 1 && max( array_map( 'strlen', $parts ) ) <= 255 ) {
+			$chunks = $parts;
+		}
+		return implode( ' ', array_map( function ( $c ) {
+			return '"' . addcslashes( $c, '"\\' ) . '"';
+		}, $chunks ) );
+	}
+
+	private static function normalize_value( $type, $value ) {
+		if ( $type === 'A' || $type === 'AAAA' ) {
+			$packed = @inet_pton( trim( $value ) );
+			return $packed === false ? trim( $value ) : inet_ntop( $packed );
+		}
+		if ( in_array( $type, [ 'CNAME', 'NS', 'PTR', 'MX', 'SRV' ], true ) ) {
+			return strtolower( trim( $value ) );
+		}
+		return trim( $value );
+	}
+
+	/**
+	 * @param string $zone     Zone name.
+	 * @param array  $records  Constellix v4 record objects (decoded JSON).
+	 * @param array  $options  'resolve' => callable( host, type ) → string[] for ANAME flattening.
+	 * @return array [ 'sets' => [ key => set ], 'anames' => [], 'skipped' => [] ]
+	 */
+	public static function translate( $zone, $records, $options = [] ) {
+		$zone    = rtrim( strtolower( $zone ), '.' );
+		$resolve = $options['resolve'] ?? [ self::class, 'resolve' ];
+		$sets    = [];
+		$anames  = [];
+		$skipped = [];
+
+		$add = function ( $name, $type, $ttl, $values ) use ( &$sets ) {
+			if ( empty( $values ) ) {
+				return;
+			}
+			$key = "$name|$type";
+			if ( isset( $sets[ $key ] ) ) {
+				$sets[ $key ]['Values'] = array_values( array_unique( array_merge( $sets[ $key ]['Values'], $values ) ) );
+				$sets[ $key ]['TTL']    = min( $sets[ $key ]['TTL'], $ttl );
+				return;
+			}
+			$sets[ $key ] = [ 'Name' => $name, 'Type' => $type, 'TTL' => $ttl, 'Values' => array_values( array_unique( $values ) ) ];
+		};
+
+		foreach ( $records as $record ) {
+			$record = (object) $record;
+			$type   = strtoupper( (string) $record->type );
+			$name   = self::fqdn( $record->name ?? '', $zone );
+			$ttl    = max( 0, (int) ( $record->ttl ?? 3600 ) );
+			$label  = ( $record->name === '' ? '@' : $record->name ) . " $type";
+
+			if ( isset( $record->enabled ) && ! $record->enabled ) {
+				$skipped[] = [ 'record' => $label, 'reason' => 'disabled at Constellix' ];
+				continue;
+			}
+			if ( ! empty( $record->mode ) && $record->mode !== 'standard' ) {
+				$skipped[] = [ 'record' => $label, 'reason' => "Constellix mode {$record->mode}" ];
+				continue;
+			}
+			if ( $type === 'HTTP' ) {
+				$v         = (object) $record->value;
+				$skipped[] = [ 'record' => $label, 'reason' => 'HTTP redirect', 'url' => $v->url ?? '', 'redirect' => $v->redirectType ?? '' ];
+				continue;
+			}
+
+			$values = [];
+			$items  = is_array( $record->value ) ? $record->value : [ $record->value ];
+			$live   = [];
+			foreach ( $items as $item ) {
+				$item = (object) $item;
+				if ( isset( $item->enabled ) && ! $item->enabled ) {
+					continue;
+				}
+				$live[] = $item;
+			}
+
+			switch ( $type ) {
+				case 'A':
+				case 'AAAA':
+					foreach ( $live as $item ) {
+						$values[] = self::normalize_value( $type, $item->value );
+					}
+					$add( $name, $type, $ttl, $values );
+					break;
+
+				case 'CNAME':
+					if ( $name === "$zone." ) {
+						$skipped[] = [ 'record' => $label, 'reason' => 'CNAME at the zone apex' ];
+						break;
+					}
+					if ( count( $live ) > 1 ) {
+						$skipped[] = [ 'record' => $label, 'reason' => 'CNAME with ' . count( $live ) . ' values, kept the first' ];
+					}
+					if ( $live ) {
+						$add( $name, 'CNAME', $ttl, [ strtolower( self::qualify( $live[0]->value, $zone ) ) ] );
+					}
+					break;
+
+				case 'ANAME':
+					$targets = [];
+					foreach ( $live as $item ) {
+						$targets[] = rtrim( strtolower( self::qualify( $item->value, $zone ) ), '.' );
+					}
+					$a    = [];
+					$aaaa = [];
+					foreach ( $targets as $target ) {
+						$a    = array_merge( $a, (array) call_user_func( $resolve, $target, 'A' ) );
+						$aaaa = array_merge( $aaaa, (array) call_user_func( $resolve, $target, 'AAAA' ) );
+					}
+					$flat_ttl = min( $ttl, self::ANAME_TTL );
+					$anames[] = [ 'name' => $name, 'targets' => $targets, 'ttl' => $flat_ttl ];
+					if ( ! $a && ! $aaaa ) {
+						$skipped[] = [ 'record' => $label, 'reason' => 'ANAME target did not resolve: ' . implode( ', ', $targets ) ];
+						break;
+					}
+					$add( $name, 'A', $flat_ttl, array_map( function ( $v ) { return self::normalize_value( 'A', $v ); }, $a ) );
+					$add( $name, 'AAAA', $flat_ttl, array_map( function ( $v ) { return self::normalize_value( 'AAAA', $v ); }, $aaaa ) );
+					break;
+
+				case 'MX':
+					foreach ( $live as $item ) {
+						$values[] = (int) $item->priority . ' ' . strtolower( self::qualify( $item->server, $zone ) );
+					}
+					$add( $name, 'MX', $ttl, $values );
+					break;
+
+				case 'SRV':
+					foreach ( $live as $item ) {
+						$values[] = (int) $item->priority . ' ' . (int) $item->weight . ' ' . (int) $item->port . ' ' . strtolower( self::qualify( $item->host, $zone ) );
+					}
+					$add( $name, 'SRV', $ttl, $values );
+					break;
+
+				case 'TXT':
+				case 'SPF':
+					foreach ( $live as $item ) {
+						$values[] = self::txt_value( $item->value );
+					}
+					$add( $name, $type, $ttl, $values );
+					break;
+
+				case 'NS':
+					if ( $name === "$zone." ) {
+						$hosts     = array_map( function ( $i ) { return rtrim( $i->host ?? $i->value ?? '', '.' ); }, $live );
+						$skipped[] = [ 'record' => $label, 'reason' => 'apex NS replaced by the white-label name servers (zone listed ' . implode( ', ', $hosts ) . ')' ];
+						break;
+					}
+					foreach ( $live as $item ) {
+						$values[] = strtolower( self::qualify( $item->host ?? $item->value, $zone ) );
+					}
+					$add( $name, 'NS', $ttl, $values );
+					break;
+
+				case 'PTR':
+					foreach ( $live as $item ) {
+						$values[] = strtolower( self::qualify( $item->value, $zone ) );
+					}
+					$add( $name, 'PTR', $ttl, $values );
+					break;
+
+				case 'CAA':
+					foreach ( $live as $item ) {
+						$tag   = $item->tag ?? '';
+						$data  = $item->data ?? ( $item->value ?? '' );
+						$flag  = (int) ( $item->flag ?? 0 );
+						if ( $tag === '' ) {
+							continue;
+						}
+						$values[] = $flag . ' ' . strtolower( $tag ) . ' "' . addcslashes( trim( (string) $data, '"' ), '"\\' ) . '"';
+					}
+					if ( ! $values ) {
+						$skipped[] = [ 'record' => $label, 'reason' => 'CAA value not understood: ' . substr( wp_json_encode( $record->value ), 0, 200 ) ];
+						break;
+					}
+					$add( $name, 'CAA', $ttl, $values );
+					break;
+
+				default:
+					$skipped[] = [ 'record' => $label, 'reason' => "type $type not replicated", 'value' => substr( wp_json_encode( $record->value ), 0, 200 ) ];
+			}
+		}
+
+		// A CNAME cannot share its name with any other type; Route 53 refuses the batch.
+		foreach ( $sets as $key => $set ) {
+			if ( $set['Type'] !== 'CNAME' ) {
+				continue;
+			}
+			foreach ( $sets as $other ) {
+				if ( $other['Name'] === $set['Name'] && $other['Type'] !== 'CNAME' ) {
+					$skipped[] = [ 'record' => $set['Name'] . ' CNAME', 'reason' => 'CNAME next to ' . $other['Type'] . ' at the same name' ];
+					unset( $sets[ $key ] );
+					break;
+				}
+			}
+		}
+
+		// The apex NS and SOA: white-label, matching what Constellix serves.
+		$ns              = self::nameservers();
+		$sets["$zone.|NS"]  = [ 'Name' => "$zone.", 'Type' => 'NS', 'TTL' => 86400, 'Values' => array_map( function ( $n ) { return "$n."; }, $ns ) ];
+		$sets["$zone.|SOA"] = [ 'Name' => "$zone.", 'Type' => 'SOA', 'TTL' => 900, 'Values' => [ $ns[0] . '. hostmaster.' . preg_replace( '~^[^.]+\.~', '', $ns[0] ) . '. 1 43200 3600 1209600 180' ] ];
+
+		ksort( $sets );
+		return [ 'sets' => $sets, 'anames' => $anames, 'skipped' => $skipped ];
+	}
+
+	/**
+	 * Default ANAME resolver: the server's own resolver.
+	 *
+	 * @return string[]
+	 */
+	public static function resolve( $host, $type ) {
+		$records = @dns_get_record( $host, $type === 'AAAA' ? DNS_AAAA : DNS_A );
+		$out     = [];
+		foreach ( (array) $records as $r ) {
+			if ( $type === 'A' && ! empty( $r['ip'] ) ) {
+				$out[] = $r['ip'];
+			}
+			if ( $type === 'AAAA' && ! empty( $r['ipv6'] ) ) {
+				$out[] = $r['ipv6'];
+			}
+		}
+		sort( $out );
+		return array_values( array_unique( $out ) );
+	}
+
+	/* ------------------------------------------------------------------
+	 * Diff
+	 * ------------------------------------------------------------------ */
+
+	private static function canonical( $set ) {
+		$values = array_map( function ( $v ) use ( $set ) {
+			return self::normalize_value( $set['Type'], $v );
+		}, $set['Values'] );
+		sort( $values );
+		return (int) $set['TTL'] . '|' . implode( "\n", $values );
+	}
+
+	/**
+	 * @param array $desired  translate()['sets']
+	 * @param array $existing Remote\Route53::list_rrsets() rows
+	 * @return array [ changes[], foreign[] ] foreign = alias / routing-policy sets left alone.
+	 */
+	public static function diff( $desired, $existing ) {
+		$have    = [];
+		$foreign = [];
+		foreach ( $existing as $set ) {
+			if ( ! empty( $set['AliasTarget'] ) || ! empty( $set['SetIdentifier'] ) ) {
+				$foreign[] = $set['Name'] . ' ' . $set['Type'];
+				continue;
+			}
+			$have[ strtolower( $set['Name'] ) . '|' . $set['Type'] ] = $set;
+		}
+		$changes = [];
+		// Deletes go first so a name that changes type (A to CNAME) frees up
+		// before the create. The apex NS and SOA are always desired, never deleted.
+		foreach ( $have as $key => $set ) {
+			if ( ! isset( $desired[ $key ] ) && $set['Type'] !== 'SOA' ) {
+				$changes[] = [ 'Action' => 'DELETE' ] + $set;
+			}
+		}
+		foreach ( $desired as $key => $set ) {
+			if ( ! isset( $have[ $key ] ) ) {
+				$changes[] = [ 'Action' => 'CREATE' ] + $set;
+			} elseif ( self::canonical( $have[ $key ] ) !== self::canonical( $set ) ) {
+				$changes[] = [ 'Action' => 'UPSERT' ] + $set;
+			}
+		}
+		return [ $changes, $foreign ];
+	}
+
+	/* ------------------------------------------------------------------
+	 * Source records
+	 * ------------------------------------------------------------------ */
+
+	/**
+	 * Every record of a Constellix zone, paged, with a pause between pages
+	 * and a wait on 429 so a fleet run stays inside Constellix's rate limit.
+	 *
+	 * @return array|object Records or a Constellix failure object.
+	 */
+	public static function constellix_records( $remote_id ) {
+		$records = [];
+		$page    = 1;
+		do {
+			for ( $try = 0; $try < 6; $try++ ) {
+				$response = Remote\Constellix::get( "domains/$remote_id/records", [ 'perPage' => 100, 'page' => $page ] );
+				if ( is_object( $response ) && ( $response->http_status ?? 0 ) === 429 ) {
+					sleep( 20 );
+					continue;
+				}
+				break;
+			}
+			if ( Remote\Constellix::is_error( $response ) ) {
+				return $response;
+			}
+			$records = array_merge( $records, $response->data ?? [] );
+			$total   = (int) ( $response->meta->pagination->total ?? 0 );
+			$page++;
+		} while ( count( $records ) < $total );
+		return $records;
+	}
+
+	/* ------------------------------------------------------------------
+	 * Sync
+	 * ------------------------------------------------------------------ */
+
+	/**
+	 * Copies one zone to Route 53.
+	 *
+	 * @param string     $zone      Zone name.
+	 * @param array|null $records   Constellix records; null fetches them live.
+	 * @param array      $options   dry_run (bool), source_remote_id, resolve (callable), create (bool, default true).
+	 * @return array Report: status, zone_id, changes[], skipped[], anames[], foreign[], error.
+	 */
+	public static function sync( $zone, $records = null, $options = [] ) {
+		$zone      = rtrim( strtolower( trim( $zone ) ), '.' );
+		$dry_run   = ! empty( $options['dry_run'] );
+		$create    = $options['create'] ?? true;
+		$row       = DnsReplicas::for_zone( $zone );
+		$domain    = ( new Domains )->where( [ 'name' => $zone ] );
+		$domain    = $domain ? $domain[0] : null;
+		$source_id = (string) ( $options['source_remote_id'] ?? ( $row->source_remote_id ?? ( $domain->remote_id ?? '' ) ) );
+		$report    = [ 'zone' => $zone, 'status' => 'error', 'zone_id' => $row->remote_zone_id ?? '', 'changes' => [], 'skipped' => [], 'anames' => [], 'foreign' => [], 'error' => '' ];
+
+		if ( $records === null ) {
+			if ( $source_id === '' ) {
+				$report['error'] = 'No Constellix zone id for this domain.';
+				return self::record( $row, $zone, $domain, $source_id, $report, $dry_run );
+			}
+			$records = self::constellix_records( $source_id );
+			if ( Remote\Constellix::is_error( $records ) ) {
+				$report['error'] = 'Constellix: ' . Remote\Constellix::error_text( $records );
+				return self::record( $row, $zone, $domain, $source_id, $report, $dry_run );
+			}
+		}
+
+		$translated        = self::translate( $zone, $records, $options );
+		$report['skipped'] = $translated['skipped'];
+		$report['anames']  = $translated['anames'];
+		$report['sets']    = count( $translated['sets'] );
+
+		if ( $dry_run && ! Remote\Route53::configured() ) {
+			// Nothing to diff against: show the zone as it would be created.
+			[ $report['changes'] ] = self::diff( $translated['sets'], [] );
+			$report['status']      = 'dry-run';
+			return $report;
+		}
+
+		// Find or create the hosted zone, inside the white-label delegation set.
+		$zone_id = $report['zone_id'];
+		if ( $zone_id === '' ) {
+			$found = Remote\Route53::find_zone( $zone );
+			if ( $found !== null && Remote\Route53::is_error( $found ) ) {
+				$report['error'] = 'Route 53: ' . Remote\Route53::error_text( $found );
+				return self::record( $row, $zone, $domain, $source_id, $report, $dry_run );
+			}
+			if ( $found !== null ) {
+				$zone_id = Remote\Route53::strip_id( (string) $found->Id );
+				$zone_ds = Remote\Route53::zone_delegation_set( $zone_id );
+				if ( $zone_ds !== self::delegation_set_id() ) {
+					$report['error'] = "Route 53 already has a zone for $zone ($zone_id) outside delegation set " . self::delegation_set_id() . '; delete it or adopt it by hand.';
+					return self::record( $row, $zone, $domain, $source_id, $report, $dry_run );
+				}
+			}
+		}
+		if ( $zone_id === '' ) {
+			if ( $dry_run || ! $create ) {
+				[ $report['changes'] ] = self::diff( $translated['sets'], [] );
+				$report['status']      = $dry_run ? 'dry-run' : 'pending';
+				return $dry_run ? $report : self::record( $row, $zone, $domain, $source_id, $report, $dry_run );
+			}
+			if ( self::delegation_set_id() === '' ) {
+				$report['error'] = 'No delegation_set_id on the route53 provider row: run `wp captaincore dns-replica delegation-set --create` first.';
+				return self::record( $row, $zone, $domain, $source_id, $report, $dry_run );
+			}
+			$created = Remote\Route53::create_zone( $zone, self::delegation_set_id(), 'CaptainCore replica of Constellix zone ' . $source_id );
+			if ( Remote\Route53::is_error( $created ) ) {
+				$report['error'] = 'Route 53 create: ' . Remote\Route53::error_text( $created );
+				return self::record( $row, $zone, $domain, $source_id, $report, $dry_run );
+			}
+			$zone_id = Remote\Route53::strip_id( (string) $created->HostedZone->Id );
+		}
+		$report['zone_id'] = $zone_id;
+
+		$existing = Remote\Route53::list_rrsets( $zone_id );
+		if ( Remote\Route53::is_error( $existing ) ) {
+			$report['error'] = 'Route 53 list: ' . Remote\Route53::error_text( $existing );
+			return self::record( $row, $zone, $domain, $source_id, $report, $dry_run );
+		}
+		[ $changes, $foreign ] = self::diff( $translated['sets'], $existing );
+		$report['changes']     = $changes;
+		$report['foreign']     = $foreign;
+
+		if ( $dry_run ) {
+			$report['status'] = 'dry-run';
+			return $report;
+		}
+		if ( $changes ) {
+			$applied = Remote\Route53::change_rrsets( $zone_id, $changes, 'CaptainCore sync from Constellix' );
+			if ( $applied !== true ) {
+				$report['error'] = 'Route 53 change: ' . Remote\Route53::error_text( $applied );
+				return self::record( $row, $zone, $domain, $source_id, $report, $dry_run );
+			}
+		}
+		$report['status'] = 'synced';
+		$report['hash']   = hash( 'sha256', wp_json_encode( $translated['sets'] ) );
+		return self::record( $row, $zone, $domain, $source_id, $report, $dry_run );
+	}
+
+	private static function record( $row, $zone, $domain, $source_id, $report, $dry_run ) {
+		if ( $dry_run ) {
+			return $report;
+		}
+		$now  = current_time( 'mysql' );
+		$data = [
+			'provider'         => 'route53',
+			'name'             => $zone,
+			'domain_id'        => (int) ( $domain->domain_id ?? 0 ),
+			'source_remote_id' => (string) $source_id,
+			'remote_zone_id'   => (string) $report['zone_id'],
+			'status'           => $report['status'],
+			'record_sets'      => (int) ( $report['sets'] ?? ( $row->record_sets ?? 0 ) ),
+			'anames'           => wp_json_encode( $report['anames'] ),
+			'skipped'          => wp_json_encode( $report['skipped'] ),
+			'last_error'       => $report['error'],
+			'updated_at'       => $now,
+		];
+		if ( $report['status'] === 'synced' ) {
+			$data['desired_hash']   = $report['hash'] ?? '';
+			$data['last_synced_at'] = $now;
+		}
+		if ( $row ) {
+			// A failed run keeps what the last good run learned.
+			if ( $report['status'] === 'error' ) {
+				$data = array_intersect_key( $data, array_flip( [ 'status', 'last_error', 'updated_at', 'remote_zone_id' ] ) );
+				if ( $data['remote_zone_id'] === '' ) {
+					unset( $data['remote_zone_id'] );
+				}
+			}
+			DnsReplicas::update( $data, [ 'dns_replica_id' => $row->dns_replica_id ] );
+		} else {
+			$data['created_at'] = $now;
+			DnsReplicas::insert( $data );
+		}
+		return $report;
+	}
+
+	/**
+	 * Re-resolves every flattened ANAME and rewrites the A/AAAA sets that
+	 * moved. Meant for a cron every few minutes once Route 53 answers live.
+	 *
+	 * @return array [ zone => changes applied ]
+	 */
+	public static function refresh_anames( $dry_run = false ) {
+		$out = [];
+		foreach ( DnsReplicas::by_provider( 'route53', 'synced' ) as $row ) {
+			$anames = json_decode( (string) $row->anames, true );
+			if ( empty( $anames ) || $row->remote_zone_id === '' ) {
+				continue;
+			}
+			$existing = Remote\Route53::list_rrsets( $row->remote_zone_id );
+			if ( Remote\Route53::is_error( $existing ) ) {
+				$out[ $row->name ] = 'error: ' . Remote\Route53::error_text( $existing );
+				continue;
+			}
+			$have = [];
+			foreach ( $existing as $set ) {
+				$have[ strtolower( $set['Name'] ) . '|' . $set['Type'] ] = $set;
+			}
+			$changes = [];
+			foreach ( $anames as $aname ) {
+				foreach ( [ 'A', 'AAAA' ] as $type ) {
+					$values = [];
+					foreach ( $aname['targets'] as $target ) {
+						$values = array_merge( $values, self::resolve( $target, $type ) );
+					}
+					$values = array_values( array_unique( $values ) );
+					$key    = $aname['name'] . '|' . $type;
+					$want   = [ 'Name' => $aname['name'], 'Type' => $type, 'TTL' => (int) $aname['ttl'], 'Values' => $values ];
+					if ( ! $values ) {
+						// A failed lookup must not blank a working apex; keep what is there.
+						continue;
+					}
+					if ( ! isset( $have[ $key ] ) || self::canonical( $have[ $key ] ) !== self::canonical( $want ) ) {
+						$changes[] = [ 'Action' => 'UPSERT' ] + $want;
+					}
+				}
+			}
+			if ( $changes && ! $dry_run ) {
+				$applied = Remote\Route53::change_rrsets( $row->remote_zone_id, $changes, 'CaptainCore ANAME refresh' );
+				if ( $applied !== true ) {
+					$out[ $row->name ] = 'error: ' . Remote\Route53::error_text( $applied );
+					continue;
+				}
+			}
+			if ( $changes ) {
+				$out[ $row->name ] = count( $changes );
+			}
+		}
+		return $out;
+	}
+
+}
