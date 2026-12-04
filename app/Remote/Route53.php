@@ -305,6 +305,30 @@ class Route53 {
 	}
 
 	/**
+	 * One record set by name and type (simple routing only).
+	 *
+	 * @return array|null|object The set, null when absent, or a failure.
+	 */
+	public static function get_rrset( $zone_id, $name, $type ) {
+		$name   = rtrim( strtolower( $name ), '.' ) . '.';
+		$result = self::request( 'GET', '/hostedzone/' . self::strip_id( $zone_id ) . '/rrset', [ 'name' => $name, 'type' => strtoupper( $type ), 'maxitems' => '1' ] );
+		if ( self::is_error( $result ) ) {
+			return $result;
+		}
+		foreach ( $result->ResourceRecordSets->ResourceRecordSet ?? [] as $set ) {
+			if ( strtolower( self::unescape_name( (string) $set->Name ) ) !== $name || (string) $set->Type !== strtoupper( $type ) || isset( $set->AliasTarget ) ) {
+				return null;
+			}
+			$values = [];
+			foreach ( $set->ResourceRecords->ResourceRecord ?? [] as $rr ) {
+				$values[] = (string) $rr->Value;
+			}
+			return [ 'Name' => self::unescape_name( (string) $set->Name ), 'Type' => (string) $set->Type, 'TTL' => (int) $set->TTL, 'Values' => $values ];
+		}
+		return null;
+	}
+
+	/**
 	 * Applies changes in as few requests as AWS allows: 1,000 ResourceRecord
 	 * elements per request (UPSERT counts twice) and 32,000 value characters.
 	 * Each request is atomic on its own, so DELETEs are sent before CREATEs

@@ -3507,12 +3507,28 @@ button.ccc-edited:hover{color:var(--ink)}
           </div>
 
           <sc-if value="{{ domTabDns }}" hint-placeholder-val="{{ true }}">
-            <div style="display:flex;align-items:center;gap:14px;margin-top:16px">
+            <div style="display:flex;align-items:center;gap:14px;margin-top:16px;flex-wrap:wrap">
+              <!-- Operator provider switch: the live Constellix zone or its Route 53 replica. -->
+              <sc-if value="{{ dnsShowProv }}" hint-placeholder-val="{{ false }}">
+                <div style="display:inline-flex;gap:2px;background:var(--paper);border:1px solid var(--rule);border-radius:9px;padding:3px;flex:none">
+                  <sc-for list="{{ dnsProvTabs }}" as="p" hint-placeholder-count="2">
+                    <span onClick="{{ p.go }}" style="padding:4px 11px;border-radius:6px;cursor:pointer;font:500 var(--fs-125) var(--sans);color:{{ p.fg }};background:{{ p.bg }}" style-hover="color:var(--ink)">{{ p.label }} <span style="font:400 var(--fs-11) var(--sans);color:var(--ink-dim)">{{ p.sub }}</span></span>
+                  </sc-for>
+                </div>
+              </sc-if>
               <span style="font:400 var(--fs-13) var(--sans);color:var(--ink-dim)">Click a record to edit. Changes are staged locally, then saved to the zone as one bulk update.</span>
               <div style="flex:1"></div>
-              <span onClick="{{ openZoneDlg }}" style="font:500 var(--fs-125) var(--sans);color:var(--brand-ink);cursor:pointer">Import zone…</span>
-              <span onClick="{{ exportZone }}" style="font:500 var(--fs-125) var(--sans);color:var(--brand-ink);cursor:pointer">Export BIND</span>
+              <sc-if value="{{ dnsShowZoneTools }}" hint-placeholder-val="{{ true }}">
+                <span onClick="{{ openZoneDlg }}" style="font:500 var(--fs-125) var(--sans);color:var(--brand-ink);cursor:pointer">Import zone…</span>
+                <span onClick="{{ exportZone }}" style="font:500 var(--fs-125) var(--sans);color:var(--brand-ink);cursor:pointer">Export BIND</span>
+              </sc-if>
+              <sc-if value="{{ dnsR53Bar }}" hint-placeholder-val="{{ false }}">
+                <span onClick="{{ r53Sync }}" style="font:500 var(--fs-125) var(--sans);color:var(--brand-ink);cursor:pointer">Sync from Constellix</span>
+              </sc-if>
             </div>
+            <sc-if value="{{ dnsR53Bar }}" hint-placeholder-val="{{ false }}">
+              <div style="margin-top:12px;border:1px solid color-mix(in srgb,var(--warn) 45%,transparent);border-radius:10px;background:var(--warn-soft);padding:9px 14px;font:400 var(--fs-125) var(--sans);color:var(--ink)">{{ dnsR53Text }}</div>
+            </sc-if>
             <sc-if value="{{ dnsNotice }}" hint-placeholder-val="{{ false }}">
               <div style="margin-top:12px;border:1px solid var(--rule);border-radius:10px;background:var(--panel);padding:10px 14px;display:flex;align-items:center;gap:12px">
                 <sc-if value="{{ dnsSpin }}" hint-placeholder-val="{{ false }}">
@@ -3521,6 +3537,9 @@ button.ccc-edited:hover{color:var(--ink)}
                 <span style="font:400 var(--fs-125) var(--sans);color:var(--ink-dim)">{{ dnsNoticeText }}</span>
                 <sc-if value="{{ dnsShowActivate }}" hint-placeholder-val="{{ false }}">
                   <button onClick="{{ activateZone }}" style="border:none;background:var(--brand);color:white;font:600 var(--fs-12) var(--sans);padding:5px 11px;border-radius:7px;cursor:pointer" style-hover="filter:brightness(1.08)">Activate DNS zone</button>
+                </sc-if>
+                <sc-if value="{{ dnsShowR53Copy }}" hint-placeholder-val="{{ false }}">
+                  <button onClick="{{ r53Sync }}" style="border:none;background:var(--brand);color:white;font:600 var(--fs-12) var(--sans);padding:5px 11px;border-radius:7px;cursor:pointer" style-hover="filter:brightness(1.08)">Copy to Route 53</button>
                 </sc-if>
               </div>
             </sc-if>
@@ -3545,6 +3564,9 @@ button.ccc-edited:hover{color:var(--ink)}
                       <span style="flex:none;width:58px;text-align:center;font:600 var(--fs-11) var(--mono);background:{{ r.bg }};border-radius:6px;padding:3px 0;text-decoration:{{ r.deco }}">{{ r.type }}</span>
                       <span style="flex:none;width:150px;font:400 var(--fs-125) var(--mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-decoration:{{ r.deco }}">{{ r.name }}</span>
                       <span style="flex:1;min-width:0;font:400 var(--fs-125) var(--mono);color:{{ r.vfg }};overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-decoration:{{ r.deco }}">{{ r.value }}</span>
+                      <sc-if value="{{ r.hasNote }}" hint-placeholder-val="{{ false }}">
+                        <span title="{{ r.note }}" style="flex:none;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:500 var(--fs-11) var(--sans);color:var(--ink-dim);border:1px solid var(--rule);border-radius:5px;padding:1px 6px">{{ r.note }}</span>
+                      </sc-if>
                       <span style="flex:none;font:400 var(--fs-115) var(--mono);color:{{ r.vfg }};text-decoration:{{ r.deco }}">{{ r.ttl }}</span>
                       <span onClick="{{ r.del }}" style="flex:none;font:500 var(--fs-12) var(--sans);color:var(--ink-dim);cursor:pointer" style-hover="color:var(--bad)">{{ r.delLabel }}</span>
                     </div>

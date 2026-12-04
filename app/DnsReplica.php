@@ -556,6 +556,241 @@ class DnsReplica {
 		return $report;
 	}
 
+	/* ------------------------------------------------------------------
+	 * Editor bridge: Route 53 record sets in the Constellix record shape
+	 * ------------------------------------------------------------------
+	 * The DNS editor (templates/core/domains.js) speaks Constellix's record
+	 * JSON: { id, name (relative, '' = apex), type, ttl, value: [ {value} |
+	 * {priority, server} | {priority, weight, port, host} ] }. These helpers
+	 * serve Route 53 in that same shape so the one editor drives both. Route
+	 * 53 has no record ids; a record set is its name + type, so the id is
+	 * that pair, base64url encoded.
+	 */
+
+	/** Types the editor may create or change on Route 53. */
+	const EDITOR_TYPES = [ 'A', 'AAAA', 'CNAME', 'MX', 'TXT', 'SRV', 'CAA', 'NS', 'PTR', 'HTTPS', 'SVCB', 'TLSA', 'SSHFP', 'NAPTR', 'DS', 'SPF' ];
+
+	public static function record_id( $type, $relative ) {
+		return rtrim( strtr( base64_encode( strtoupper( $type ) . '|' . $relative ), '+/', '-_' ), '=' );
+	}
+
+	/**
+	 * @return array|null [ type, relative name ]
+	 */
+	public static function parse_record_id( $rid ) {
+		$raw = base64_decode( strtr( (string) $rid, '-_', '+/' ), true );
+		if ( $raw === false || strpos( $raw, '|' ) === false ) {
+			return null;
+		}
+		[ $type, $relative ] = explode( '|', $raw, 2 );
+		$type = strtoupper( $type );
+		return preg_match( '~^[A-Z0-9]{1,10}$~', $type ) ? [ $type, $relative ] : null;
+	}
+
+	/** example.com. in zone example.com → '', www.example.com. → www. */
+	public static function relative( $fqdn, $zone ) {
+		$fqdn = rtrim( strtolower( $fqdn ), '.' );
+		$zone = rtrim( strtolower( $zone ), '.' );
+		if ( $fqdn === $zone ) {
+			return '';
+		}
+		return str_ends_with( $fqdn, ".$zone" ) ? substr( $fqdn, 0, -strlen( ".$zone" ) ) : $fqdn;
+	}
+
+	/**
+	 * One Route 53 record set as an editor record.
+	 */
+	public static function set_to_editor( $zone, $set ) {
+		$type     = $set['Type'];
+		$relative = self::relative( $set['Name'], $zone );
+		$values   = [];
+		foreach ( $set['Values'] as $v ) {
+			if ( $type === 'MX' ) {
+				$p        = preg_split( '~\s+~', trim( $v ), 2 );
+				$values[] = [ 'priority' => (int) $p[0], 'server' => $p[1] ?? '', 'enabled' => true ];
+			} elseif ( $type === 'SRV' ) {
+				$p        = preg_split( '~\s+~', trim( $v ), 4 );
+				$values[] = [ 'priority' => (int) $p[0], 'weight' => (int) ( $p[1] ?? 0 ), 'port' => (int) ( $p[2] ?? 0 ), 'host' => $p[3] ?? '', 'enabled' => true ];
+			} else {
+				$values[] = [ 'value' => $v, 'enabled' => true ];
+			}
+		}
+		return [
+			'id'    => self::record_id( $type, $relative ),
+			'name'  => $relative,
+			'type'  => $type,
+			'ttl'   => (int) $set['TTL'],
+			'value' => $values,
+		];
+	}
+
+	/**
+	 * An editor record (Constellix request shape) as a Route 53 record set.
+	 *
+	 * @return array|\WP_Error [ Name, Type, TTL, Values ]
+	 */
+	public static function editor_to_set( $zone, $type, $name, $value, $ttl ) {
+		$zone = rtrim( strtolower( $zone ), '.' );
+		$type = strtoupper( trim( (string) $type ) );
+		if ( $type === 'ANAME' ) {
+			return new \WP_Error( 'route53_type', 'Route 53 has no ANAME. Use an A record with the target\'s IP addresses, or a CNAME on a subdomain.', [ 'status' => 400 ] );
+		}
+		if ( $type === 'HTTP' ) {
+			return new \WP_Error( 'route53_type', 'Route 53 has no HTTP redirect records. Point the name at a web server that redirects instead.', [ 'status' => 400 ] );
+		}
+		if ( ! in_array( $type, self::EDITOR_TYPES, true ) ) {
+			return new \WP_Error( 'route53_type', "Record type $type is not supported here.", [ 'status' => 400 ] );
+		}
+		$name = trim( (string) $name );
+		$fqdn = self::fqdn( $name === '@' ? '' : $name, $zone );
+		if ( $type === 'NS' && $fqdn === "$zone." ) {
+			return new \WP_Error( 'route53_apex_ns', 'The zone\'s own NS records are managed by CaptainCore (the white-label name servers).', [ 'status' => 400 ] );
+		}
+		if ( $type === 'CNAME' && $fqdn === "$zone." ) {
+			return new \WP_Error( 'route53_apex_cname', 'A CNAME cannot sit at the zone apex. Use A/AAAA records there.', [ 'status' => 400 ] );
+		}
+		$items  = is_array( $value ) ? $value : [ [ 'value' => $value ] ];
+		$values = [];
+		foreach ( $items as $item ) {
+			$item = (array) $item;
+			if ( isset( $item['enabled'] ) && ! $item['enabled'] ) {
+				continue;
+			}
+			switch ( $type ) {
+				case 'A':
+				case 'AAAA':
+					$ip = trim( (string) ( $item['value'] ?? '' ) );
+					if ( ! filter_var( $ip, FILTER_VALIDATE_IP, $type === 'A' ? FILTER_FLAG_IPV4 : FILTER_FLAG_IPV6 ) ) {
+						return new \WP_Error( 'route53_value', "\"$ip\" is not an " . ( $type === 'A' ? 'IPv4' : 'IPv6' ) . ' address.', [ 'status' => 400 ] );
+					}
+					$values[] = self::normalize_value( $type, $ip );
+					break;
+				case 'MX':
+					$values[] = (int) ( $item['priority'] ?? 10 ) . ' ' . strtolower( self::qualify( $item['server'] ?? '', $zone ) );
+					break;
+				case 'SRV':
+					$values[] = (int) ( $item['priority'] ?? 0 ) . ' ' . (int) ( $item['weight'] ?? 0 ) . ' ' . (int) ( $item['port'] ?? 0 ) . ' ' . strtolower( self::qualify( $item['host'] ?? '', $zone ) );
+					break;
+				case 'TXT':
+				case 'SPF':
+					$values[] = self::txt_value( $item['value'] ?? '' );
+					break;
+				case 'CNAME':
+				case 'NS':
+				case 'PTR':
+					$values[] = strtolower( self::qualify( $item['value'] ?? '', $zone ) );
+					break;
+				default:
+					// CAA, HTTPS, SVCB, TLSA, SSHFP, NAPTR, DS: presentation format
+					// as typed (0 issue "letsencrypt.org"); Route 53 validates it.
+					$raw = trim( (string) ( $item['value'] ?? '' ) );
+					if ( $raw !== '' ) {
+						$values[] = $raw;
+					}
+			}
+		}
+		$values = array_values( array_unique( array_filter( $values, 'strlen' ) ) );
+		if ( ! $values ) {
+			return new \WP_Error( 'route53_value', 'The record has no value.', [ 'status' => 400 ] );
+		}
+		if ( $type === 'CNAME' && count( $values ) > 1 ) {
+			return new \WP_Error( 'route53_value', 'A CNAME holds one target.', [ 'status' => 400 ] );
+		}
+		$ttl = (int) $ttl;
+		return [ 'Name' => $fqdn, 'Type' => $type, 'TTL' => $ttl > 0 ? $ttl : 3600, 'Values' => $values ];
+	}
+
+	/**
+	 * The editor's view of a replicated zone: every set except the managed
+	 * apex NS/SOA and alias / routing-policy sets (none are written by the
+	 * replica). Flattened ANAME sets carry a note.
+	 *
+	 * @return array|\WP_Error
+	 */
+	public static function editor_records( $row ) {
+		$sets = Remote\Route53::list_rrsets( $row->remote_zone_id );
+		if ( Remote\Route53::is_error( $sets ) ) {
+			return new \WP_Error( 'route53_unavailable', 'Could not load the Route 53 zone: ' . Remote\Route53::error_text( $sets ), [ 'status' => 503 ] );
+		}
+		$flattened = [];
+		foreach ( (array) json_decode( (string) $row->anames, true ) as $a ) {
+			$flattened[ strtolower( $a['name'] ) ] = implode( ', ', $a['targets'] );
+		}
+		$records = [];
+		foreach ( $sets as $set ) {
+			$apex = strtolower( $set['Name'] ) === $row->name . '.';
+			if ( ! empty( $set['AliasTarget'] ) || ! empty( $set['SetIdentifier'] ) || $set['Type'] === 'SOA' || ( $apex && $set['Type'] === 'NS' ) ) {
+				continue;
+			}
+			$record = self::set_to_editor( $row->name, $set );
+			if ( in_array( $set['Type'], [ 'A', 'AAAA' ], true ) && isset( $flattened[ strtolower( $set['Name'] ) ] ) ) {
+				$record['note'] = 'Flattened ANAME → ' . $flattened[ strtolower( $set['Name'] ) ];
+			}
+			$records[] = $record;
+		}
+		usort( $records, function ( $a, $b ) {
+			return [ $a['type'], $a['name'] ] <=> [ $b['type'], $b['name'] ];
+		} );
+		return $records;
+	}
+
+	/**
+	 * Applies one editor write to the replica zone and marks the replica as
+	 * edited (it no longer mirrors Constellix until the next sync).
+	 *
+	 * @param object      $row    DnsReplicas row.
+	 * @param string      $action create | update | delete
+	 * @param string|null $rid    Record id for update/delete.
+	 * @param array       $body   type, name, value, ttl for create/update.
+	 * @return array|\WP_Error The written record (editor shape), or [ 'deleted' => true ].
+	 */
+	public static function editor_write( $row, $action, $rid = null, $body = [] ) {
+		$zone    = $row->name;
+		$changes = [];
+		$old     = null;
+		if ( $action !== 'create' ) {
+			$parsed = self::parse_record_id( $rid );
+			if ( ! $parsed ) {
+				return new \WP_Error( 'route53_record', 'Unknown record id.', [ 'status' => 404 ] );
+			}
+			$old = Remote\Route53::get_rrset( $row->remote_zone_id, self::fqdn( $parsed[1], $zone ), $parsed[0] );
+			if ( Remote\Route53::is_error( $old ) ) {
+				return new \WP_Error( 'route53_unavailable', Remote\Route53::error_text( $old ), [ 'status' => 503 ] );
+			}
+			if ( ! $old ) {
+				return new \WP_Error( 'route53_record', 'That record is no longer in the Route 53 zone. Reload the zone.', [ 'status' => 404 ] );
+			}
+			if ( strtolower( $old['Name'] ) === "$zone." && in_array( $old['Type'], [ 'NS', 'SOA' ], true ) ) {
+				return new \WP_Error( 'route53_apex_ns', 'The zone\'s own NS and SOA records are managed by CaptainCore.', [ 'status' => 400 ] );
+			}
+		}
+		$new = null;
+		if ( $action !== 'delete' ) {
+			$new = self::editor_to_set( $zone, $body['type'] ?? '', $body['name'] ?? '', $body['value'] ?? [], $body['ttl'] ?? 3600 );
+			if ( is_wp_error( $new ) ) {
+				return $new;
+			}
+		}
+		if ( $action === 'create' ) {
+			$changes[] = [ 'Action' => 'CREATE' ] + $new;
+		} elseif ( $action === 'delete' ) {
+			$changes[] = [ 'Action' => 'DELETE' ] + $old;
+		} elseif ( strtolower( $old['Name'] ) === strtolower( $new['Name'] ) && $old['Type'] === $new['Type'] ) {
+			$changes[] = [ 'Action' => 'UPSERT' ] + $new;
+		} else {
+			// Renamed or retyped: one atomic batch, so it never half-applies.
+			$changes[] = [ 'Action' => 'DELETE' ] + $old;
+			$changes[] = [ 'Action' => 'CREATE' ] + $new;
+		}
+		$applied = Remote\Route53::change_rrsets( $row->remote_zone_id, $changes, 'CaptainCore DNS editor' );
+		if ( $applied !== true ) {
+			$status = ( $applied->code ?? '' ) === 'InvalidChangeBatch' || ( $applied->http_status ?? 0 ) === 400 ? 400 : 503;
+			return new \WP_Error( 'route53_rejected', 'Route 53: ' . Remote\Route53::error_text( $applied ), [ 'status' => $status ] );
+		}
+		DnsReplicas::update( [ 'status' => 'edited', 'updated_at' => current_time( 'mysql' ) ], [ 'dns_replica_id' => $row->dns_replica_id ] );
+		return $new ? self::set_to_editor( $zone, $new ) : [ 'deleted' => true ];
+	}
+
 	/**
 	 * Re-resolves every flattened ANAME and rewrites the A/AAAA sets that
 	 * moved. Meant for a cron every few minutes once Route 53 answers live.

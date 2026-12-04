@@ -6052,6 +6052,87 @@ function captaincore_delete_dns_record( WP_REST_Request $request ) {
     return new WP_REST_Response( [ 'message' => 'Record deleted successfully.' ], 200 );
 }
 
+/**
+ * The Route 53 replica row for a domain, or a WP_Error the editor can show.
+ */
+function captaincore_dns_route53_row( $domain_id ) {
+	$domain = ( new CaptainCore\Domains )->get( (int) $domain_id );
+	if ( empty( $domain->name ) ) {
+		return new WP_Error( 'not_found', 'Domain not found.', [ 'status' => 404 ] );
+	}
+	if ( ! CaptainCore\Remote\Route53::configured() ) {
+		return new WP_Error( 'route53_not_configured', CaptainCore\Remote\Route53::MISSING_KEYS, [ 'status' => 400 ] );
+	}
+	$row = CaptainCore\DnsReplicas::for_zone( $domain->name );
+	if ( ! $row || $row->remote_zone_id === '' ) {
+		return new WP_Error( 'no_replica', 'This zone has not been copied to Route 53 yet.', [ 'status' => 404 ] );
+	}
+	return $row;
+}
+
+function captaincore_dns_route53_func( WP_REST_Request $request ) {
+	$row = captaincore_dns_route53_row( $request['id'] );
+	if ( is_wp_error( $row ) ) {
+		return $row;
+	}
+	$records = CaptainCore\DnsReplica::editor_records( $row );
+	if ( is_wp_error( $records ) ) {
+		return $records;
+	}
+	return [
+		'records'        => $records,
+		'nameservers'    => CaptainCore\DnsReplica::nameservers(),
+		'provider'       => 'route53',
+		'zone_id'        => $row->remote_zone_id,
+		'status'         => $row->status,
+		'last_synced_at' => $row->last_synced_at,
+		'skipped'        => json_decode( (string) $row->skipped, true ) ?: [],
+	];
+}
+
+/**
+ * Copies (or re-copies) the domain's zone from Constellix to Route 53,
+ * discarding any edits made on the Route 53 side.
+ */
+function captaincore_dns_route53_sync_func( WP_REST_Request $request ) {
+	$domain = ( new CaptainCore\Domains )->get( (int) $request['id'] );
+	if ( empty( $domain->name ) ) {
+		return new WP_Error( 'not_found', 'Domain not found.', [ 'status' => 404 ] );
+	}
+	if ( ! CaptainCore\Remote\Route53::configured() ) {
+		return new WP_Error( 'route53_not_configured', CaptainCore\Remote\Route53::MISSING_KEYS, [ 'status' => 400 ] );
+	}
+	$report = CaptainCore\DnsReplica::sync( $domain->name );
+	if ( $report['status'] !== 'synced' ) {
+		return new WP_Error( 'route53_sync_failed', $report['error'] ?: 'The copy to Route 53 did not finish.', [ 'status' => 503 ] );
+	}
+	return [
+		'status'  => $report['status'],
+		'changes' => count( $report['changes'] ),
+		'skipped' => $report['skipped'],
+	];
+}
+
+function captaincore_dns_route53_record_func( WP_REST_Request $request ) {
+	$row = captaincore_dns_route53_row( $request['id'] );
+	if ( is_wp_error( $row ) ) {
+		return $row;
+	}
+	$method = $request->get_method();
+	$action = $method === 'POST' ? 'create' : ( $method === 'DELETE' ? 'delete' : 'update' );
+	$body   = [
+		'type'  => $request->get_param( 'type' ),
+		'name'  => $request->get_param( 'name' ),
+		'value' => $request->get_param( 'value' ),
+		'ttl'   => $request->get_param( 'ttl' ),
+	];
+	$result = CaptainCore\DnsReplica::editor_write( $row, $action, $request['record_id'] ?? null, $body );
+	if ( is_wp_error( $result ) ) {
+		return $result;
+	}
+	return new WP_REST_Response( $result, $action === 'create' ? 201 : 200 );
+}
+
 function captaincore_domains_func( $request ) {
 	return ( new CaptainCore\Domains() )->list();
 }
@@ -12820,6 +12901,34 @@ function captaincore_register_rest_endpoints() {
 			return true;
         },
     ] );
+
+	// The Route 53 replica of a domain's zone, in the Constellix record shape
+	// so the same DNS editor drives it (app/DnsReplica.php, editor bridge).
+	// Operators only while the replica is in testing.
+	register_rest_route( 'captaincore/v1', '/dns/(?P<id>[\d]+)/route53', [
+		'methods'             => 'GET',
+		'callback'            => 'captaincore_dns_route53_func',
+		'permission_callback' => 'captaincore_admin_permission_check',
+		'show_in_index'       => false,
+	] );
+	register_rest_route( 'captaincore/v1', '/dns/(?P<id>[\d]+)/route53/sync', [
+		'methods'             => 'POST',
+		'callback'            => 'captaincore_dns_route53_sync_func',
+		'permission_callback' => 'captaincore_admin_permission_check',
+		'show_in_index'       => false,
+	] );
+	register_rest_route( 'captaincore/v1', '/dns/(?P<id>[\d]+)/route53/records', [
+		'methods'             => 'POST',
+		'callback'            => 'captaincore_dns_route53_record_func',
+		'permission_callback' => 'captaincore_admin_permission_check',
+		'show_in_index'       => false,
+	] );
+	register_rest_route( 'captaincore/v1', '/dns/(?P<id>[\d]+)/route53/records/(?P<record_id>[A-Za-z0-9_-]+)', [
+		'methods'             => 'PUT, DELETE',
+		'callback'            => 'captaincore_dns_route53_record_func',
+		'permission_callback' => 'captaincore_admin_permission_check',
+		'show_in_index'       => false,
+	] );
 
 	register_rest_route(
 		'captaincore/v1', '/domain/(?P<id>[\d]+)', [

@@ -29,7 +29,7 @@ Object.assign(Component.prototype, {
     id = String(id); // DOMAINS ids are strings; callers like chat pass numbers
     this.setState({ route: 'domain', domainId: id, domTab: 'dns', paletteOpen: false,
       dnsRecs: this._hydrated ? [] : this.DNS_RECS.map(r => ({ ...r })),
-      dnsDirty: false, dnsDel: [], dnsEdit: 0,
+      dnsDirty: false, dnsDel: [], dnsEdit: 0, dnsProv: 'constellix',
       fwds: this._hydrated ? [] : this.FWDS.map(f => ({ ...f })), fwdAlias: '', fwdDest: '',
       fwdEdit: '', fwdEA: '', fwdED: '', fwdSaving: false,
       mgSuppOpen: false, mgDeployOpen: false, mgDepQ: '', mgDepTarget: null, mgDepFrom: '', mgDepBusy: false,
@@ -89,17 +89,51 @@ Object.assign(Component.prototype, {
   // quiet: keep the current rows up (no notice, no skeleton), stay silent on
   // failure, and back off whenever edits are staged — checked again when the
   // response lands, since the user may have started editing meanwhile.
-  loadDnsZone(quiet, keepErr) {
+  // The editor drives either provider: Constellix (live) or the operator-only
+  // Route 53 replica, which answers the same record shape at /dns/{id}/route53
+  // (string record ids = base64url "TYPE|name"; app/DnsReplica.php).
+  // prov: pass it when the state update that sets it may not have landed yet.
+  dnsIsR53(prov) { return (prov || this.state.dnsProv) === 'route53'; },
+  dnsBase(dom, prov) { return '/dns/' + dom.domainId + (this.dnsIsR53(prov) ? '/route53' : ''); },
+
+  // Switching provider throws away staged edits, so ask first.
+  async dnsSwitchProv(prov) {
+    if (prov === (this.state.dnsProv || 'constellix')) return;
+    if (this.dnsHasStaged() && !(await this.uiConfirm('Discard unsaved DNS changes?'))) return;
+    this.setState({ dnsProv: prov, dnsRecs: [], dnsDel: [], dnsDirty: false, dnsEdit: 0, dnsESubs: null });
+    this.loadDnsZone(false, '', prov);
+  },
+
+  // Copy (or re-copy) the zone from Constellix to Route 53. Re-copying
+  // replaces anything edited on the Route 53 side.
+  async dnsR53Sync() {
+    const dom = this._domain;
+    if (!dom || dom.saving) return;
+    if (!dom.noReplica && !(await this.uiConfirm('Copy this zone from Constellix to Route 53 again? Edits made on the Route 53 side are replaced.'))) return;
+    dom.saving = true; dom.dnsErr = ''; this.setState({});
+    this.api('/dns/' + dom.domainId + '/route53/sync', { method: 'POST', body: {} }).then(res => {
+      if (this._domain !== dom) return;
+      dom.saving = false;
+      const err = res && res.code ? (res.message || 'The copy to Route 53 failed.') : '';
+      if (!err) this.toast('Copied to Route 53' + (res.changes ? ' (' + res.changes + ' change' + (res.changes === 1 ? '' : 's') + ')' : ', already in step'), { kind: 'success' });
+      this.loadDnsZone(false, err);
+    }).catch(() => { if (this._domain === dom) { dom.saving = false; dom.dnsErr = 'The copy to Route 53 failed.'; this.setState({}); } });
+  },
+
+  loadDnsZone(quiet, keepErr, provArg) {
     const dom = this._domain;
     if (!dom) return;
     const blocked = () => dom.dnsLoading || dom.saving || this.dnsHasStaged();
     if (quiet && blocked()) return;
-    if (!quiet) { dom.dnsLoading = true; dom.noZone = false; dom.dnsErr = ''; this.setState({}); }
-    this.api('/dns/' + dom.domainId).then(z => {
-      if (this._domain !== dom) return;
+    const prov = provArg || this.state.dnsProv || 'constellix';
+    if (!quiet) { dom.dnsLoading = true; dom.noZone = false; dom.noReplica = false; dom.dnsErr = ''; this.setState({}); }
+    this.api(this.dnsBase(dom, prov)).then(z => {
+      if (this._domain !== dom || (this.state.dnsProv || 'constellix') !== prov) return;
       if (quiet && blocked()) return;
       dom.dnsLoading = false;
       if (z && z.code === 'no_zone') { dom.noZone = true; this.setState({ dnsRecs: [], dnsDel: [], dnsDirty: false }); return; }
+      if (z && z.code === 'no_replica') { dom.noReplica = true; dom.r53 = null; this.setState({ dnsRecs: [], dnsDel: [], dnsDirty: false }); return; }
+      dom.r53 = prov === 'route53' && z ? z : null;
       if (!z || !Array.isArray(z.records)) { if (!quiet) { dom.dnsErr = (z && z.message) || 'Could not load DNS records.'; this.setState({}); } return; }
       dom.dns = z; dom.noZone = false; dom.dnsErr = keepErr || '';
       this.setState({ dnsRecs: z.records.map(r => this.dnsRowFromApi(r)), dnsDel: [], dnsDirty: false, dnsEdit: 0 });
@@ -129,7 +163,8 @@ Object.assign(Component.prototype, {
     } else {
       value = String(v == null ? '' : v);
     }
-    return { uid: r.id, recId: r.id, type, name: r.name || '@', value, subs, ttl: String(r.ttl == null ? 3600 : r.ttl) };
+    return { uid: r.id, recId: r.id, type, name: r.name || '@', value, subs, ttl: String(r.ttl == null ? 3600 : r.ttl),
+      note: r.note || '', hasNote: !!r.note };
   },
 
   // Single-value types keep the plain input; everything else edits sub-rows.
@@ -171,6 +206,11 @@ Object.assign(Component.prototype, {
   },
 
   DNS_TYPES: ['A', 'AAAA', 'ANAME', 'CNAME', 'MX', 'TXT', 'SPF', 'SRV', 'HTTP'],
+  // Route 53 has no ANAME or HTTP redirect, and SPF is obsolete (use TXT);
+  // it adds the types its API accepts in presentation format (CAA, NS for a
+  // delegated subdomain, HTTPS/SVCB, TLSA, SSHFP, NAPTR, DS).
+  DNS_TYPES_R53: ['A', 'AAAA', 'CNAME', 'MX', 'TXT', 'SRV', 'CAA', 'NS', 'PTR', 'HTTPS', 'SVCB', 'TLSA', 'SSHFP', 'NAPTR', 'DS'],
+  dnsTypes() { return this.dnsIsR53() ? this.DNS_TYPES_R53 : this.DNS_TYPES; },
   DNS_TYPE_BG: { A: 'var(--brand-soft)', AAAA: 'var(--brand-soft)', MX: 'var(--warn-soft)', TXT: 'var(--ok-soft)', SPF: 'var(--ok-soft)' },
 
   dnsBlankSub(type) {
@@ -256,7 +296,7 @@ Object.assign(Component.prototype, {
           // (ddToggleAt), so the records card's overflow clip cannot cut it.
           ddOpen: s.ddOpen === 'dnsT:' + r.uid,
           ddToggle: e => this.ddToggleAt('dnsT:' + r.uid, e),
-          ddOpts: this.DNS_TYPES.filter(t => !q || t.includes(q)).map(t => ({ label: t,
+          ddOpts: this.dnsTypes().filter(t => !q || t.includes(q)).map(t => ({ label: t,
             mark: t === r.type ? '✓' : '', bg: t === r.type ? 'var(--brand-soft)' : 'transparent',
             pick: () => {
               if (t !== r.type) this.dnsPatchRow(r.uid, { type: t, value: '', subs: this.DNS_SINGLE_TYPES.includes(t) ? null : [this.dnsNewSub(t)] });
@@ -353,7 +393,7 @@ Object.assign(Component.prototype, {
     const t = String(type).toUpperCase();
     const fqdn = h => { h = String(h == null ? '' : h).trim(); return h && !h.endsWith('.') ? h + '.' : h; };
     if (!Array.isArray(value)) return value;
-    if (t === 'CNAME' || t === 'ANAME') return value.map(x => ({ ...x, value: fqdn(x.value) }));
+    if (t === 'CNAME' || t === 'ANAME' || t === 'NS' || t === 'PTR') return value.map(x => ({ ...x, value: fqdn(x.value) }));
     if (t === 'MX') return value.map(x => ({ ...x, server: fqdn(x.server) }));
     if (t === 'SRV') return value.map(x => ({ ...x, host: fqdn(x.host) }));
     if (t === 'TXT') return value.map(x => {
@@ -383,18 +423,19 @@ Object.assign(Component.prototype, {
     // edit-renames and several new rows for one name can create them).
     const s = this.dnsGroupRecs(live, del);
     this.setState({ dnsRecs: s.recs, dnsDel: s.del, dnsEdit: 0, dnsESubs: null });
+    const base = this.dnsBase(dom);
     const bodyFor = r => ({ type: r.type, name: r.name === '@' ? '' : r.name,
       value: this.dnsNormalizeValue(r.type, (r.subs && !this.DNS_SINGLE_TYPES.includes(r.type))
         ? this.dnsSubsForApi(r.type, r.subs)
         : this.dnsValueForApi(r.type, r.value)), ttl: parseInt(r.ttl, 10) || 3600 });
     const writes = () => Promise.allSettled(s.recs.map(r => {
-      if (!r.recId) return this.api('/dns/' + dom.domainId + '/records', { method: 'POST', body: bodyFor(r) });
-      if (r.edited) return this.api('/dns/' + dom.domainId + '/records/' + r.recId, { method: 'PUT', body: bodyFor(r) });
+      if (!r.recId) return this.api(base + '/records', { method: 'POST', body: bodyFor(r) });
+      if (r.edited) return this.api(base + '/records/' + encodeURIComponent(r.recId), { method: 'PUT', body: bodyFor(r) });
       return null;
     }).filter(Boolean));
     // Deletes land first so a name+type re-added in the same save does not
     // collide with the record it replaces (Constellix keeps one per name+type).
-    Promise.allSettled(s.del.map(id => this.api('/dns/' + dom.domainId + '/records/' + id, { method: 'DELETE' })))
+    Promise.allSettled(s.del.map(id => this.api(base + '/records/' + encodeURIComponent(id), { method: 'DELETE' })))
       .then(dr => writes().then(wr => [...dr, ...wr]))
       .then(rs => {
         if (this._domain !== dom) return;
@@ -458,7 +499,7 @@ Object.assign(Component.prototype, {
     const isOp = (window.CC_BOOT || {}).dcRole === 'operator';
     const busy = s.zoneBusy || '';
     return {
-      zoneShowDns:  isOp && !dom.noZone && !dom.dnsLoading,
+      zoneShowDns:  isOp && !dom.noZone && !dom.dnsLoading && !this.dnsIsR53(),
       zoneShowFwd:  isOp && fwdActive,
       zoneShowSend: isOp && !!details.mailgun_id,
       zoneDnsLabel:  busy === 'dns' ? 'Deleting…' : 'Delete DNS zone',
@@ -1089,6 +1130,7 @@ Object.assign(Component.prototype, {
     const dnsNote = dom.dnsLoading ? 'Loading DNS records…'
       : dom.saving ? 'Saving record changes…'
       : dom.noZone ? 'No DNS zone is active for this domain.'
+      : dom.noReplica ? 'This zone has not been copied to Route 53 yet.'
       : dom.dnsErr || '';
     const lazyTabs = [['dns', 'DNS'], ['registrar', 'Registrar'], ['forwarding', 'Email forwarding'], ['sending', 'Sending']].map(([id, label]) => ({ label,
       fg: s.domTab === id ? 'var(--brand-ink)' : 'var(--ink-dim)',
@@ -1241,6 +1283,23 @@ Object.assign(Component.prototype, {
       dmaQ: s.dmaQ || '', onDmaQ: e => this.setState({ dmaQ: e.target.value }),
       dmaRows, dmaHasRows: dmaRows.length > 0, dmaEmpty: !!s.dmaOpen && dmaRows.length === 0,
       dnsNotice: !!dnsNote, dnsNoticeText: dnsNote,
+      // Provider switch (operators): the live Constellix zone, or its Route 53
+      // replica edited through the same editor. Route 53 has no zone import /
+      // BIND export here, and its banner says edits do not reach Constellix.
+      dnsShowProv: isOpDom,
+      dnsProvTabs: [['constellix', 'Constellix', 'live'], ['route53', 'Route 53', 'replica']].map(([id, label, sub]) => {
+        const on = (s.dnsProv || 'constellix') === id;
+        return { label, sub, fg: on ? 'var(--brand-ink)' : 'var(--ink-dim)', bg: on ? 'var(--brand-soft)' : 'transparent',
+          go: () => this.dnsSwitchProv(id) }; }),
+      dnsShowZoneTools: (s.dnsProv || 'constellix') !== 'route53',
+      dnsR53Bar: (s.dnsProv || 'constellix') === 'route53' && !!dom.r53 && !dom.dnsLoading,
+      dnsR53Text: !dom.r53 ? '' : 'Route 53 replica, not serving traffic yet. Edits here change only Route 53'
+        + (dom.r53.status === 'edited' ? ' (this zone has Route 53-only edits)' : '')
+        + '; Sync from Constellix replaces them.'
+        + (dom.r53.last_synced_at ? ' Last copied ' + dom.r53.last_synced_at + '.' : '')
+        + ((dom.r53.skipped || []).length ? ' Not copied: ' + dom.r53.skipped.map(x => x.record + ' (' + x.reason + (x.url ? ' → ' + x.url : '') + ')').join('; ') + '.' : ''),
+      dnsShowR53Copy: (s.dnsProv || 'constellix') === 'route53' && !!dom.noReplica && !dom.dnsLoading && !dom.saving,
+      r53Sync: () => this.dnsR53Sync(),
       // Loading affordance: spinner in the notice bar + shimmer skeleton rows
       // in the (otherwise empty) records card while the zone fetch runs.
       dnsSpin: !!(dom.dnsLoading || dom.saving),
