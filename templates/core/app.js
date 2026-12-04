@@ -2935,7 +2935,8 @@ class Component extends DCLogic {
   ICONS = {
     home: 'M3 10.5 12 3l9 7.5V20a1 1 0 01-1 1h-5v-6h-6v6H4a1 1 0 01-1-1z',
     chat: 'M21 11.5a8.4 8.4 0 01-12.2 7.5L3 21l2-5.4A8.4 8.4 0 1121 11.5z',
-    sites: 'M3 12l9 5 9-5M3 7l9 5 9-5-9-5-9 5z',
+    relay: 'M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9ZM19 16v4M17 18h4',
+    sites:'M3 12l9 5 9-5M3 7l9 5 9-5-9-5-9 5z',
     domains: 'M12 3a9 9 0 100 18 9 9 0 000-18zM3 12h18M12 3c2.7 2.7 2.7 15.3 0 18-2.7-2.7-2.7-15.3 0-18z',
     accounts: 'M16 21v-2a4 4 0 00-4-4H6a4 4 0 00-4 4v2M9 11a4 4 0 100-8 4 4 0 000 8zm13 10v-2a4 4 0 00-3-3.87M15 3.13a4 4 0 010 7.75',
     billing: 'M2 6.5A1.5 1.5 0 013.5 5h17A1.5 1.5 0 0122 6.5v11a1.5 1.5 0 01-1.5 1.5h-17A1.5 1.5 0 012 17.5zM2 10h20M6 14.5h4',
@@ -3358,7 +3359,9 @@ class Component extends DCLogic {
   navItem(id, label, icon) {
     const active = this.state.route === id || (id === 'servers' && (this.state.route === 'server' || this.state.route === 'container'));
     const count = id === 'chat' ? (this._chat && this._chat.counts ? this._chat.counts.waiting : 0)
-      : id === 'support' ? (this._chat ? this._chat.list.reduce((n, x) => n + (x.unread || 0), 0) : 0)
+      : id === 'support' ? (this._chat && this._chat.kind !== 'relay' ? this._chat.list.reduce((n, x) => n + (x.unread || 0), 0) : 0)
+      // AI Relay: operators see what is open, customers their unread replies.
+      : id === 'relay' ? (this._chat && this._chat.relayCounts ? Number(this._chat.relayCounts.open !== undefined ? this._chat.relayCounts.open : this._chat.relayCounts.unread) || 0 : 0)
       : this._hydrated ? (id === 'sites' ? this.FLEET.length : id === 'domains' ? this.DOMAINS.length : 0) : 0;
     return { id, label, icon: this.ICONS[icon || id],
       fg: active ? 'var(--brand-ink)' : 'var(--ink-dim)',
@@ -3432,6 +3435,9 @@ class Component extends DCLogic {
     // Customers with chat get their conversation history as a page.
     const supportOn = !isOp && window.CC_BOOT && window.CC_BOOT.chat && window.CC_BOOT.chat.enabled && !window.CC_BOOT.chat.operator;
     if (supportOn) primary.push(this.navItem('support', 'Support', 'chat'));
+    // AI Relay: build or change something, answered within a day (on Chat).
+    const relayOn = !!(window.CC_BOOT && window.CC_BOOT.chat && window.CC_BOOT.chat.enabled);
+    if (relayOn) primary.splice(2, 0, this.navItem('relay', 'AI Relay'));
     const chatNav = isOp && window.CC_BOOT && window.CC_BOOT.chat && window.CC_BOOT.chat.enabled ? [this.navItem('chat', 'Chat')] : [];
     const operate = [...chatNav, this.navItem('security', 'Security'), this.navItem('audits', 'Site Audits', 'audits'), this.navItem('activity', 'Activity'), this.navItem('reports', 'Reports'), this.navItem('archives', 'Archives'), this.navItem('servers', 'Servers'), this.navItem('status', 'Status')];
 
@@ -3603,7 +3609,7 @@ class Component extends DCLogic {
       fleetGlance: this._hydrated ? this.realFleetGlance() : [],
       fgShow: this._hydrated && this.realFleetGlance().length > 0,
       nav: primary, navOperate: operate.map(n => n), navBottom: isOp ? [this.navItem('users', 'Users', 'accounts'), this.navItem('settings', 'Settings')] : [this.navItem('settings', 'Settings')],
-      screenTitle: ({ home: 'Home', chat: 'Chat', support: 'Support', sites: 'Sites', site: 'Sites', domains: 'Domains', domain: 'Domains', accounts: 'Accounts', account: 'Accounts', billing: 'Billing', invoice: 'Billing', security: 'Security', audits: 'Site Audits', activity: 'Activity', reports: 'Reports', users: 'Users', archives: 'Archives', servers: 'Servers', server: 'Servers', settings: 'Settings', profile: 'Profile', status: 'Status page' })[s.route] || stub[0],
+      screenTitle: ({ home: 'Home', chat: 'Chat', support: 'Support', relay: 'AI Relay', relayProject: 'AI Relay', sites: 'Sites', site: 'Sites', domains: 'Domains', domain: 'Domains', accounts: 'Accounts', account: 'Accounts', billing: 'Billing', invoice: 'Billing', security: 'Security', audits: 'Site Audits', activity: 'Activity', reports: 'Reports', users: 'Users', archives: 'Archives', servers: 'Servers', server: 'Servers', settings: 'Settings', profile: 'Profile', status: 'Status page' })[s.route] || stub[0],
       userRole: isOp ? 'Operator' : 'Customer',
       showMinnAdmin: !!(window.CC_BOOT && window.CC_BOOT.minnAdminUrl),
       minnAdminUrl: (window.CC_BOOT && window.CC_BOOT.minnAdminUrl) || '#',
@@ -3651,9 +3657,9 @@ class Component extends DCLogic {
       showHome: s.route === 'home', showSites: s.route === 'sites', showSite: s.route === 'site',
       showDomains: s.route === 'domains', showDomain: s.route === 'domain',
       showAccounts: s.route === 'accounts', showAccount: s.route === 'account', showBilling: s.route === 'billing', showInvoice: s.route === 'invoice',
-      showSecurity: s.route === 'security', showAudits: s.route === 'audits', showReports: s.route === 'reports', showSupport: s.route === 'support' && !!supportOn,
+      showSecurity: s.route === 'security', showAudits: s.route === 'audits', showReports: s.route === 'reports', showSupport: (s.route === 'support' && !!supportOn) || (s.route === 'relay' && !isOp && relayOn),
       showArchives: s.route === 'archives', showServers: isOp && s.route === 'servers', showSettings: s.route === 'settings', showProfile: s.route === 'profile',
-      showStub: !['home', 'chat', 'support', 'sites', 'site', 'relay', 'domains', 'domain', 'accounts', 'account', 'billing', 'invoice', 'security', 'audits', 'activity', 'reports', 'archives', 'servers', 'server', 'container', 'settings', 'profile', 'users', 'status'].includes(s.route),
+      showStub: !['home', 'chat', 'support', 'sites', 'site', 'relay', 'relayProject', 'domains', 'domain', 'accounts', 'account', 'billing', 'invoice', 'security', 'audits', 'activity', 'reports', 'archives', 'servers', 'server', 'container', 'settings', 'profile', 'users', 'status'].includes(s.route),
       stubTitle: stub[0], stubDesc: stub[1], stubIcon: this.ICONS[stub[2]],
       launcher, attention, attentionCount: attention.filter(a => !a.clear).length,
       jobs, activity, pinned, pinnedTitle: isOp ? 'Pinned sites' : 'Your sites',

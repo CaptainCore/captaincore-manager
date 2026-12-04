@@ -19,11 +19,11 @@ Object.assign(Component.prototype, {
   },
 
   // state.route → the path segment(s) after the base.
-  ROUTE_SEG: { home: '', chat: 'chat', support: 'support', sites: 'sites', site: 'sites', relay: 'ai-relay', domains: 'domains', domain: 'domains',
+  ROUTE_SEG: { home: '', chat: 'chat', support: 'support', sites: 'sites', site: 'sites', relay: 'ai-relay', relayProject: 'ai-relay/projects', domains: 'domains', domain: 'domains',
     accounts: 'accounts', account: 'accounts', billing: 'billing', invoice: 'billing', security: 'security',
     audits: 'site-audits', activity: 'activity', reports: 'reports', archives: 'archives', servers: 'servers', server: 'servers', container: 'servers', settings: 'settings',
     profile: 'profile', users: 'users', status: 'status' },
-  SEG_ROUTE: { '': 'home', chat: 'chat', support: 'support', sites: 'sites', domains: 'domains', accounts: 'accounts', billing: 'billing',
+  SEG_ROUTE: { '': 'home', chat: 'chat', support: 'support', 'ai-relay': 'relay', sites: 'sites', domains: 'domains', accounts: 'accounts', billing: 'billing',
     security: 'security', 'site-audits': 'audits', activity: 'activity', reports: 'reports', archives: 'archives', servers: 'servers',
     settings: 'settings', profile: 'profile', users: 'users', status: 'status' },
 
@@ -34,7 +34,8 @@ Object.assign(Component.prototype, {
     if (seg === undefined) return base; // stub/unknown → home
     let path = base + seg;
     if (s.route === 'site' && s.siteId) { path += '/' + s.siteId; if (s.siteTab && s.siteTab !== 'overview') path += '/' + s.siteTab; }
-    else if (s.route === 'relay' && s.relayId) { path += '/' + s.relayId; }
+    else if (s.route === 'relayProject' && s.relayId) { path += '/' + s.relayId; }
+    else if (s.route === 'relay' && s.chatId) { path += '/' + s.chatId; }
     else if (s.route === 'chat' && s.chatPeople) { path += '/customers'; }
     else if (s.route === 'chat' && s.chatTriage) { path += '/triage'; }
     else if ((s.route === 'chat' || s.route === 'support') && s.chatId) { path += '/' + s.chatId; }
@@ -80,8 +81,11 @@ Object.assign(Component.prototype, {
       }
     } else if (head === 'status') {
       if (this.openStatusIncident) this.openStatusIncident(parts[1] || null);
-    } else if (head === 'ai-relay' && parts[1]) {
-      this.openRelay(parts[1]);
+    } else if (head === 'ai-relay' && parts[1] === 'projects' && parts[2]) {
+      this.openRelayProject(parts[2]);
+    } else if (head === 'ai-relay') {
+      // AI Relay on Chat: /ai-relay and /ai-relay/<conversation id>.
+      this.openRelay(parts[1] || 0);
     } else if (head === 'domains' && parts[1]) {
       this.openDomain(parts[1]);
     } else if (head === 'servers' && parts[1] && parts[2]) {

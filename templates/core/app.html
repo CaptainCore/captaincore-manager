@@ -359,6 +359,8 @@ input:not([style*="border:none"]):not([style*="border-style: none"]):focus,texta
 .ccc-file{display:inline-flex;align-items:center;gap:8px;padding:8px 11px;border:1px solid var(--rule);border-radius:10px;background:var(--paper);font:500 var(--fs-125) var(--sans);color:var(--ink);text-decoration:none}
 .ccc-file:hover{border-color:var(--brand)}
 .ccc-file em{font:400 var(--fs-115) var(--mono);color:var(--ink-dim);font-style:normal}
+.ccs-steps{margin:0;padding:0 0 0 18px;font:400 var(--fs-125)/1.5 var(--sans);color:var(--ink-dim)}.ccs-steps li{margin:0 0 8px}.ccs-steps strong{color:var(--ink);font-weight:600}
+.ccc-ropt{display:inline-flex;align-items:center;gap:5px;height:24px;padding:0 9px;border:1px solid var(--rule);border-radius:7px;background:var(--paper);color:var(--ink-dim);font:500 var(--fs-115) var(--sans);cursor:pointer;white-space:nowrap}.ccc-ropt[data-on="1"]{border-color:var(--brand);background:var(--brand-soft);color:var(--brand-ink)}
 .ccc-composer{flex:none;border-top:1px solid var(--rule);background:var(--paper);padding:10px 0 12px}
 .ccc-composer-in{max-width:860px;margin:0 auto;padding:0 28px}
 .ccc-cbox{display:flex;align-items:flex-end;gap:8px;border:1px solid var(--rule);border-radius:14px;padding:6px 6px 6px 14px}
@@ -5109,14 +5111,14 @@ button.ccc-edited:hover{color:var(--ink)}
             <div class="ccs-lhead">
               <div style="display:flex;align-items:center;gap:10px">
                 <div style="flex:1;min-width:0">
-                  <div style="font:600 var(--fs-15) var(--sans)">Your conversations</div>
+                  <div style="font:600 var(--fs-15) var(--sans)">{{ supListTitle }}</div>
                   <div style="font:400 var(--fs-12) var(--sans);color:var(--ink-dim)">{{ supTotal }}</div>
                 </div>
-                <button onClick="{{ supNew }}" class="ccs-new">New message</button>
+                <button onClick="{{ supNew }}" class="ccs-new">{{ supNewLabel }}</button>
               </div>
               <div class="ccs-search">
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg>
-                <input value="{{ chatQ }}" onInput="{{ onChatQ }}" placeholder="Search your messages">
+                <input value="{{ chatQ }}" onInput="{{ onChatQ }}" placeholder="{{ supSearchHint }}">
               </div>
               <div class="ccs-seg">
                 <sc-for list="{{ supFilters }}" as="f" hint-placeholder-count="3">
@@ -5167,26 +5169,30 @@ button.ccc-edited:hover{color:var(--ink)}
                   </div>
                   <div style="font:600 var(--fs-155) var(--sans)">{{ supNoneTitle }}</div>
                   <div style="font:400 var(--fs-13)/1.55 var(--sans);color:var(--ink-dim);margin-top:6px">{{ supNoneText }}</div>
-                  <button onClick="{{ supNew }}" class="ccs-new" style="margin-top:16px;height:38px;padding:0 18px">Send us a message</button>
+                  <button onClick="{{ supNew }}" class="ccs-new" style="margin-top:16px;height:38px;padding:0 18px">{{ supNoneButton }}</button>
                 </div>
               </div>
             </sc-if>
             <sc-if value="{{ supPick }}" hint-placeholder-val="{{ false }}">
-              <div style="flex:1;display:grid;place-items:center;color:var(--ink-dim);font:400 var(--fs-14) var(--sans)">Pick a conversation.</div>
+              <div style="flex:1;display:grid;place-items:center;color:var(--ink-dim);font:400 var(--fs-14) var(--sans)">{{ chatPickText }}</div>
             </sc-if>
             <sc-if value="{{ supNewDraft }}" hint-placeholder-val="{{ false }}">
               <div class="ccs-head">
                 <button onClick="{{ chatBack }}" class="ccc-back" title="All conversations">←</button>
                 <div style="flex:1;min-width:0">
-                  <h2 style="margin:0;font:600 17px var(--sans);letter-spacing:-.01em">New message</h2>
+                  <h2 style="margin:0;font:600 17px var(--sans);letter-spacing:-.01em">{{ supNewTitle }}</h2>
                   <div style="font:400 var(--fs-12) var(--sans);color:var(--ink-dim);margin-top:2px">{{ supNewSub }}</div>
                 </div>
               </div>
               <div style="flex:1;overflow-y:auto;padding:28px">
-                <div style="font:400 var(--fs-14)/1.6 var(--sans);color:var(--ink-dim)">Tell us what's going on. If it's about one of your sites, pick it so we know where to look.</div>
+                <div style="font:400 var(--fs-14)/1.6 var(--sans);color:var(--ink-dim)">{{ supNewIntro }}</div>
+                <sc-if value="{{ supSubjectShow }}" hint-placeholder-val="{{ false }}">
+                  <div class="ccc-label" style="margin-top:18px">Title <span style="text-transform:none;letter-spacing:0;font:400 var(--fs-12) var(--sans)">(optional, we use your first line otherwise)</span></div>
+                  <div class="ccs-search" style="height:38px"><input value="{{ supSubject }}" onInput="{{ onSupSubject }}" maxlength="120" placeholder="e.g. Add a team page" style="border:none"></div>
+                </sc-if>
                 <sc-if value="{{ supSitePickShow }}" hint-placeholder-val="{{ false }}">
                   <div class="ccs-sitepick-main">
-                    <div class="ccc-label">About a site <span style="text-transform:none;letter-spacing:0;font-weight:400">(optional)</span></div>
+                    <div class="ccc-label">{{ supSiteLabel }} <span style="text-transform:none;letter-spacing:0;font-weight:400">(optional)</span></div>
                 <sc-if value="{{ supSitePicked }}" hint-placeholder-val="{{ false }}">
                   <div class="ccs-sitechip"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"></path></svg><span class="ccc-trunc" style="flex:1;min-width:0">{{ supSitePickedName }}</span><button onClick="{{ supSiteClear }}" title="Remove">✕</button></div>
                 </sc-if>
@@ -5222,8 +5228,11 @@ button.ccc-edited:hover{color:var(--ink)}
                   </div>
                   <div style="font:400 var(--fs-12) var(--sans);color:var(--ink-dim);margin-top:2px">{{ supMeta }}</div>
                 </div>
+                <sc-if value="{{ supCanPin }}" hint-placeholder-val="{{ false }}">
+                  <button onClick="{{ supPinGo }}" title="{{ supPinTip }}" aria-pressed="{{ supPinned }}" style="flex:none;height:32px;padding:0 12px;border-radius:8px;border:1px solid var(--rule);background:var(--paper);color:var(--ink);font:500 var(--fs-125) var(--sans);cursor:pointer;white-space:nowrap">📌 {{ supPinLabel }}</button>
+                </sc-if>
                 <sc-if value="{{ supCanResolve }}" hint-placeholder-val="{{ false }}">
-                  <button onClick="{{ chatWResolve }}" title="Mark as resolved" style="flex:none;height:32px;padding:0 12px;border-radius:8px;border:1px solid var(--rule);background:var(--paper);color:var(--ink);font:500 var(--fs-125) var(--sans);cursor:pointer;white-space:nowrap">Resolve</button>
+                  <button onClick="{{ chatWResolve }}" title="Mark as resolved" style="flex:none;height:32px;padding:0 12px;border-radius:8px;border:1px solid var(--rule);background:var(--paper);color:var(--ink);font:500 var(--fs-125) var(--sans);cursor:pointer;white-space:nowrap">{{ supResolveLabel }}</button>
                 </sc-if>
               </div>
               <sc-if value="{{ supPeopleShow }}" hint-placeholder-val="{{ false }}">
@@ -5276,7 +5285,7 @@ button.ccc-edited:hover{color:var(--ink)}
           <aside class="ccs-side">
             <sc-if value="{{ supSitePickShow }}" hint-placeholder-val="{{ false }}">
               <div class="ccc-sec">
-                <div class="ccc-label">About a site <span style="text-transform:none;letter-spacing:0;font-weight:400">(optional)</span></div>
+                <div class="ccc-label">{{ supSiteLabel }} <span style="text-transform:none;letter-spacing:0;font-weight:400">(optional)</span></div>
                 <sc-if value="{{ supSitePicked }}" hint-placeholder-val="{{ false }}">
                   <div class="ccs-sitechip"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"></path></svg><span class="ccc-trunc" style="flex:1;min-width:0">{{ supSitePickedName }}</span><button onClick="{{ supSiteClear }}" title="Remove">✕</button></div>
                 </sc-if>
@@ -5293,14 +5302,27 @@ button.ccc-edited:hover{color:var(--ink)}
                 </sc-if>
               </div>
             </sc-if>
+            <sc-if value="{{ supChatSide }}" hint-placeholder-val="{{ true }}">
             <div class="ccc-sec">
               <div class="ccc-label">Support team</div>
               <div style="display:flex;align-items:center;gap:8px;font:600 var(--fs-13) var(--sans)"><span style="width:8px;height:8px;border-radius:50%;background:{{ chatWOnlineBg }}"></span>{{ supOnlineLabel }}</div>
               <div style="font:400 var(--fs-12)/1.5 var(--sans);color:var(--ink-dim);margin-top:4px">{{ supOnlineSub }}</div>
             </div>
+            </sc-if>
+            <sc-if value="{{ supRelaySide }}" hint-placeholder-val="{{ false }}">
+            <div class="ccc-sec">
+              <div class="ccc-label">How AI Relay works</div>
+              <ol class="ccs-steps">
+                <li><strong>Ask for anything.</strong> A new page, a redesign, new content, a fix. Mention a site with @.</li>
+                <li><strong>We reply within a day.</strong> Here and by email. Answer the email and it lands here.</li>
+                <li><strong>We close it when it's done.</strong> Reply to reopen, or pin it to keep ongoing work in Active.</li>
+              </ol>
+              <div style="font:400 var(--fs-12)/1.5 var(--sans);color:var(--ink-dim);margin-top:8px">Need help right now, or is something broken? Use Support chat instead.</div>
+            </div>
+            </sc-if>
             <sc-if value="{{ chatHasConv }}" hint-placeholder-val="{{ false }}">
               <div class="ccc-sec">
-                <div class="ccc-label">This conversation</div>
+                <div class="ccc-label">{{ supThisLabel }}</div>
                 <dl class="ccs-dl">
                   <dt>Status</dt><dd>{{ chatStatusLabel }}</dd>
                   <dt>Started</dt><dd>{{ supStarted }}</dd>
@@ -5309,11 +5331,14 @@ button.ccc-edited:hover{color:var(--ink)}
                 <sc-if value="{{ supHasSite }}" hint-placeholder-val="{{ false }}">
                   <div onClick="{{ supOpenSite }}" class="ccc-trunc" style="margin-top:12px;font:500 var(--fs-125) var(--sans);color:var(--brand-ink);cursor:pointer">About {{ supSiteName }} →</div>
                 </sc-if>
+                <sc-if value="{{ supPinnedClosed }}" hint-placeholder-val="{{ false }}">
+                  <div style="margin-top:12px;font:400 var(--fs-12)/1.5 var(--sans);color:var(--ink-dim)">📌 Pinned: it stays in Active after we close it. Unpin when the work is finished.</div>
+                </sc-if>
               </div>
             </sc-if>
             <div class="ccc-sec" style="border-bottom:0">
               <div class="ccc-label">By email</div>
-              <div style="font:400 var(--fs-12)/1.55 var(--sans);color:var(--ink-dim)">When you're away we email our replies. Answer the email and it lands here in the same conversation.</div>
+              <div style="font:400 var(--fs-12)/1.55 var(--sans);color:var(--ink-dim)">{{ supEmailText }}</div>
             </div>
           </aside>
         </div>
@@ -10724,12 +10749,14 @@ button.ccc-edited:hover{color:var(--ink)}
       <div class="ccc-top">
         <span onClick="{{ chatExit }}" title="Back to dashboard" aria-label="Back to dashboard" style="font:500 var(--fs-13) var(--sans);color:var(--ink-dim);cursor:pointer" style-hover="color:var(--brand-ink)">← <span class="ccc-exitlabel">Dashboard</span></span>
         <span class="ccc-topsep" style="width:1px;height:22px;background:var(--rule)"></span>
-        <span class="ccc-title" style="font:600 var(--fs-15) var(--sans)">Chat</span>
+        <span class="ccc-title" style="font:600 var(--fs-15) var(--sans)">{{ chatTitle }}</span>
+        <sc-if value="{{ chatTabsShow }}" hint-placeholder-val="{{ true }}">
         <div class="cct-switch" role="tablist" aria-label="Chat view">
           <button onClick="{{ chatTabInbox }}" role="tab" style="background:{{ chatTabInboxBg }};color:{{ chatTabInboxFg }};box-shadow:{{ chatTabInboxShadow }}">Inbox</button>
           <button onClick="{{ chatTabTriage }}" role="tab" style="background:{{ chatTabTriageBg }};color:{{ chatTabTriageFg }};box-shadow:{{ chatTabTriageShadow }}">Triage</button>
           <button onClick="{{ chatTabPeople }}" role="tab" style="background:{{ chatTabPeopleBg }};color:{{ chatTabPeopleFg }};box-shadow:{{ chatTabPeopleShadow }}">Customers</button>
         </div>
+        </sc-if>
         <div style="flex:1"></div>
         <sc-if value="{{ chatPushShow }}" hint-placeholder-val="{{ false }}">
           <button onClick="{{ chatPushGo }}" class="ccc-pushbtn" title="{{ chatPushLabel }}" style="color:{{ chatPushFg }}">
@@ -10753,9 +10780,9 @@ button.ccc-edited:hover{color:var(--ink)}
             <div style="display:flex;gap:8px">
             <div style="flex:1;min-width:0;display:flex;align-items:center;gap:8px;height:36px;padding:0 11px;border:1px solid var(--rule);border-radius:9px;background:var(--paper);color:var(--ink-dim)">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg>
-              <input value="{{ chatQ }}" onInput="{{ onChatQ }}" placeholder="Search names, emails and messages" style="flex:1;min-width:0;border:none;background:transparent;color:var(--ink);font:400 var(--fs-125) var(--sans);outline:none">
+              <input value="{{ chatQ }}" onInput="{{ onChatQ }}" placeholder="{{ chatSearchHint }}" style="flex:1;min-width:0;border:none;background:transparent;color:var(--ink);font:400 var(--fs-125) var(--sans);outline:none">
             </div>
-            <button onClick="{{ chatNewGo }}" class="ccc-newbtn" title="New message to a customer"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"></path><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"></path></svg></button>
+            <button onClick="{{ chatNewGo }}" class="ccc-newbtn" title="{{ chatNewTitle }}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"></path><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"></path></svg></button>
             </div>
             <div style="display:flex;gap:2px;background:var(--paper);border:1px solid var(--rule);border-radius:9px;padding:2px">
               <sc-for list="{{ chatFilters }}" as="f" hint-placeholder-count="5">
@@ -10799,7 +10826,7 @@ button.ccc-edited:hover{color:var(--ink)}
         <main class="ccc-main" ref="{{ chatDropRef }}">
           <sc-if value="{{ chatDragging }}" hint-placeholder-val="{{ false }}"><div class="ccc-drop"><div><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4M7 9l5-5 5 5M5 20h14"></path></svg><b>Drop files to attach</b><span>Images and documents, up to 10 per message</span></div></div></sc-if>
           <sc-if value="{{ chatNoConv }}" hint-placeholder-val="{{ false }}">
-            <div style="flex:1;display:grid;place-items:center;color:var(--ink-dim);font:400 var(--fs-14) var(--sans)">Pick a conversation.</div>
+            <div style="flex:1;display:grid;place-items:center;color:var(--ink-dim);font:400 var(--fs-14) var(--sans)">{{ chatPickText }}</div>
           </sc-if>
           <sc-if value="{{ chatConvLoading }}" hint-placeholder-val="{{ false }}">
             <div style="padding:22px 28px"><div class="cc-skel" style="width:280px;height:24px"></div><div class="cc-skel" style="width:60%;height:60px;margin-top:20px"></div></div>
@@ -10981,7 +11008,13 @@ button.ccc-edited:hover{color:var(--ink)}
                   <textarea ref="{{ chatInputRef }}" rows="1" onInput="{{ onChatBody }}" onKeyDown="{{ chatKey }}" placeholder="{{ chatPlaceholder }}" style="border:none"></textarea>
                   <button onClick="{{ chatSendGo }}" class="ccc-send" title="Send" style="opacity:{{ chatSendOpacity }}"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"></path></svg></button>
                 </div>
-                <div style="margin-top:6px;font:400 var(--fs-115) var(--sans);color:var(--ink-dim)">{{ chatHint }}</div>
+                <div style="margin-top:6px;display:flex;align-items:center;gap:14px;flex-wrap:wrap;font:400 var(--fs-115) var(--sans);color:var(--ink-dim)">
+                  <span style="flex:1;min-width:200px">{{ chatHint }}</span>
+                  <sc-if value="{{ chatRelayOpts }}" hint-placeholder-val="{{ false }}">
+                    <button class="ccc-ropt" onClick="{{ chatRelayWorkingGo }}" data-on="{{ chatRelayWorkingOn }}" title="Send the reply and keep the request marked working on it">{{ chatRelayWorkingMark }} Keep it marked working</button>
+                    <button class="ccc-ropt" onClick="{{ chatRelayNoEmailGo }}" data-on="{{ chatRelayNoEmailOn }}" title="Post the reply without emailing the customer">{{ chatRelayNoEmailMark }} Don't email</button>
+                  </sc-if>
+                </div>
               </div>
             </div>
           </sc-if>

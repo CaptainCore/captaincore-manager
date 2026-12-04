@@ -9,6 +9,11 @@
 // operators and the owning customer. With no relay configured
 // (CC_BOOT.chat.live false) the panel refreshes every 30 seconds instead.
 // Message bodies are plain text: everything is escaped before it renders.
+//
+// AI Relay (ai-relay.js) runs on this same state in relay mode: c.kind is
+// 'relay' while the AI Relay screen is open and 'chat' everywhere else, and
+// the list, filters, labels and actions follow it. Relay conversations never
+// chime, and Chat's own counts keep coming from c.counts.
 
 Object.assign(Component.prototype, {
 
@@ -21,7 +26,7 @@ Object.assign(Component.prototype, {
       list: [], counts: null, filter: cb.operator ? 'open' : (/\/support(\/|$)/.test(location.pathname) ? 'open' : 'all'), supFilter: 'open', q: '', more: false, loading: true, listSeq: 0,
       id: 0, conv: null, convLoading: false, convErr: '', typing: {}, online: false, history: {},
       ws: null, wsState: 'off', everLive: false, retry: 0, lastTyped: 0, readSent: {}, nearBottom: true, scrollPin: false,
-      files: [], drag: 0
+      files: [], drag: 0, kind: 'chat', relayCounts: null
     };
     this.chatLoadList();
     if (cb.operator) this.chatPushInit();
@@ -70,6 +75,7 @@ Object.assign(Component.prototype, {
     const seq = ++c.listSeq;
     const p = new URLSearchParams();
     if (c.filter !== 'all') p.set('status', c.filter);
+    p.set('kind', c.kind || 'chat');
     if (c.q.trim()) p.set('q', c.q.trim());
     p.set('limit', '40');
     if (more && c.list.length) p.set('before', String(c.list[c.list.length - 1].last_message_at || 0));
@@ -81,6 +87,7 @@ Object.assign(Component.prototype, {
       c.list = more ? c.list.concat(rows.filter(x => !c.list.some(y => y.id === x.id))) : rows;
       c.more = rows.length === 40;
       if (r && r.counts) { c.counts = r.counts; this.chatAppBadge(r.counts.waiting); }
+      if (r && r.relay_counts) c.relayCounts = r.relay_counts;
       this.setState({});
       this.chatSupportPick();
     }).catch(() => { if (seq === c.listSeq) { c.loading = false; this.setState({}); } });
@@ -94,9 +101,23 @@ Object.assign(Component.prototype, {
     if (c.list.length) this.chatOpen(c.list[0].id);
   },
 
+  // Switch the shared list between Chat and AI Relay. Clears the open
+  // thread and the search, and picks that mode's default filter.
+  chatSetKind(kind) {
+    const c = this.chatInit();
+    if (!c || c.kind === kind) return c;
+    this.chatOpen(0);
+    c.kind = kind; c.list = []; c.q = ''; c.more = false;
+    const op = this.chatBoot().operator;
+    c.filter = kind === 'relay' ? (op ? 'open' : 'active') : (op ? 'open' : (this.state.route === 'support' ? c.supFilter : 'all'));
+    this.chatLoadList();
+    return c;
+  },
+
   // Whether a customer can see the open thread right now.
   chatCustomerViewing() {
     const s = this.state;
+    if (this._chat && this._chat.kind === 'relay') return s.route === 'relay';
     return s.route === 'support' || (!!s.chatWidgetOpen && s.chatWView === 'thread');
   },
 
@@ -219,7 +240,7 @@ Object.assign(Component.prototype, {
     const c = this._chat;
     if (!c || !c.conv || document.hidden) return;
     const cb = this.chatBoot();
-    if (cb.operator ? this.state.route !== 'chat' : !this.chatCustomerViewing()) return;
+    if (cb.operator ? this.state.route !== (c.kind === 'relay' ? 'relay' : 'chat') : !this.chatCustomerViewing()) return;
     if (cb.operator) this.chatAlertSeen(c.conv.conversation.id);
     const msgs = c.conv.messages;
     const last = msgs.length ? msgs[msgs.length - 1].id : 0;
@@ -250,6 +271,10 @@ Object.assign(Component.prototype, {
     if (opNew && !c.newTo) { this.setState({ chatSending: false }); this.toast('Choose who to message first.', { kind: 'info' }); return; }
     const fields = Object.assign({ body }, c.id ? { kind: note ? 'note' : 'comment' } : {}, c.id && c.logs.length ? { log_refs: c.logs.map(l => l.id + ':' + l.site_id).join(',') } : {}, !c.id && c.newSite ? { site_id: parseInt(c.newSite, 10) } : {},
       opNew ? { customer_user_id: c.newTo.id, subject: String(c.newSubject || '').trim() } : {},
+      !c.id && c.kind === 'relay' ? { kind: 'relay' } : {},
+      !c.id && !cb.operator && c.kind === 'relay' && String(c.newSubject || '').trim() ? { subject: String(c.newSubject || '').trim() } : {},
+      c.id && cb.operator && !note && c.kind === 'relay' && c.relayWorking ? { working: 1 } : {},
+      c.id && cb.operator && !note && c.kind === 'relay' && c.relayNoEmail ? { email: 0 } : {},
       opNew && (c.newAlso || []).length ? { teammates: c.newAlso.map(u => u.id).join(',') } : {});
     let payload = fields;
     if (c.files.length) {
@@ -266,6 +291,7 @@ Object.assign(Component.prototype, {
       if (r.messages) {
         // A new conversation (a customer's, or one an operator started).
         c.id = r.conversation.id; c.newDraft = false; c.newSite = ''; c.newTo = null; c.newSubject = ''; c.toQ = ''; c.newAlso = []; c.alsoQ = '';
+        if (c.kind === 'relay' && !cb.operator) this.toast('Request sent. We reply within a day, here and by email.', { kind: 'success' });
         c.conv = { conversation: r.conversation, messages: r.messages, participants: [] };
         this.chatMergeConv(r.conversation, true);
         this.chatOnMessage(r.messages[0]);
@@ -279,6 +305,7 @@ Object.assign(Component.prototype, {
       }
       c.scrollPin = true;
       this.chatLocalDrop(typedIn);
+      c.relayWorking = false; c.relayNoEmail = false;
       this._chatClear = true;
       this.chatClearFiles();
       c.logs = [];
@@ -305,6 +332,7 @@ Object.assign(Component.prototype, {
     const c = this._chat;
     if (!c || !(c.id || c.newDraft)) return false;
     const s = this.state;
+    if (s.route === 'relay') return c.kind === 'relay';
     return this.chatBoot().operator ? s.route === 'chat' : (s.route === 'support' || (s.chatWidgetOpen && s.chatWView === 'thread'));
   },
 
@@ -410,7 +438,7 @@ Object.assign(Component.prototype, {
   // Right-click anywhere in chat. Shift+right-click keeps the browser's own
   // menu (spell check, inspect).
 
-  chatLink(id) { return location.origin + this.routeBase() + 'chat/' + id; },
+  chatLink(id) { return location.origin + this.routeBase() + (this._chat && this._chat.kind === 'relay' ? 'ai-relay/' : 'chat/') + id; },
 
   // A conversation: an inbox or Support row, the open one's header, or the
   // sidebar's other conversations.
@@ -422,10 +450,18 @@ Object.assign(Component.prototype, {
     const items = [];
     if (open) items.push({ label: 'Open', act: () => { this.chatOpen(x.id); if (!isOp) this.setState({ chatWView: 'thread' }); } });
     items.push({ label: 'Open in new tab ↗', act: () => window.open(this.chatLink(x.id), '_blank') });
+    const relay = x.kind === 'relay';
+    if (relay) items.push(x.pinned
+      ? { label: 'Unpin', act: () => this.chatPatch({ pinned: false }, 'Unpinned', x.id) }
+      : { label: isOp ? 'Pin for the customer' : 'Pin to keep active', act: () => this.chatPatch({ pinned: true }, isOp ? 'Pinned' : 'Pinned. It stays in Active until you unpin it', x.id) });
+    if (relay && isOp && x.status !== 'closed') items.push(x.working_at
+      ? { label: 'Stop working on it', act: () => this.chatPatch({ working: false }, 'No longer marked working', x.id) }
+      : { label: 'Mark working on it', act: () => this.chatPatch({ working: true }, 'Marked working on it', x.id) });
     if (!isOp) {
       items.push(x.status === 'closed'
         ? { label: 'Reopen', act: () => this.chatPatch({ status: 'open' }, 'Reopened', x.id) }
-        : { label: 'Mark as resolved', act: () => this.chatPatch({ status: 'closed' }, 'Marked as resolved', x.id) });
+        : { label: relay ? 'Close' : 'Mark as resolved', act: () => this.chatPatch({ status: 'closed' }, relay ? 'Closed' : 'Marked as resolved', x.id) });
+      if (relay && x.site_id) items.push({ label: 'Open site', act: () => this.openSite(String(x.site_id)) });
       items.push({ label: 'Copy link', act: () => this.ctxCopy(this.chatLink(x.id), 'link') });
       return this.openCtxMenu(e, items);
     }
@@ -433,7 +469,8 @@ Object.assign(Component.prototype, {
     else if (x.waiting_since) items.push({ label: 'Mark as unread', act: () => this.chatMarkConv(x, true) });
     if (x.status === 'closed') items.push({ label: 'Reopen', act: () => this.chatPatch({ status: 'open' }, 'Reopened', x.id) });
     else items.push({ label: 'Close', act: () => this.chatPatch({ status: 'closed' }, 'Closed', x.id) });
-    if (x.status === 'snoozed') items.push({ label: 'Unsnooze', act: () => this.chatPatch({ status: 'open' }, 'Back in the inbox', x.id) });
+    if (relay) { /* no snooze: the queue state carries it */ }
+    else if (x.status === 'snoozed') items.push({ label: 'Unsnooze', act: () => this.chatPatch({ status: 'open' }, 'Back in the inbox', x.id) });
     else if (x.status !== 'closed') items.push(...this.chatSnoozeEntries(x.id, 'Snooze '));
     if (x.site_id) items.push({ label: 'Open site', act: () => this.openSite(String(x.site_id)) });
     if (x.customer_user_id) {
@@ -741,6 +778,15 @@ Object.assign(Component.prototype, {
     const cb = this.chatBoot();
     if (ev.type === 'customer.presence') { if (cb.operator && this.chatPeopleOnEvent) this.chatPeopleOnEvent(ev); return; }
     if (cb.operator && this.chatTriageOnEvent) this.chatTriageOnEvent(ev);
+    // A Chat event while AI Relay is open, or the other way round: keep the
+    // list as it is. Chat still chimes; relay only refreshes its badge.
+    const evKind = ev.conversation ? (ev.conversation.kind || 'chat') : '';
+    if (evKind && evKind !== (c.kind || 'chat')) {
+      if (evKind === 'relay') { clearTimeout(c.relayTimer); c.relayTimer = setTimeout(() => this.chatLoadList(true), 1500); }
+      else if (cb.operator && ev.type === 'message.created' && ev.message && ev.message.kind === 'comment' && !ev.message.internal && ev.message.author_kind === 'customer') this.chatAlert(ev.conversation.id);
+      this.setState({});
+      return;
+    }
     if (ev.type === 'conversation.created' || ev.type === 'conversation.updated' || ev.type === 'message.created') {
       if (ev.conversation) this.chatMergeConv(ev.conversation, ev.type === 'conversation.created');
       if (ev.message) this.chatOnMessage(ev.message);
@@ -809,6 +855,8 @@ Object.assign(Component.prototype, {
     const c = this._chat;
     if (c.q.trim()) return false;
     if (c.filter === 'all') return true;
+    if (c.kind === 'relay') return c.filter === 'active' ? (conv.status !== 'closed' || !!conv.pinned)
+      : c.filter === 'inactive' ? (conv.status === 'closed' && !conv.pinned) : conv.relay_state === c.filter;
     if (c.filter === 'open' && !this.chatBoot().operator) return conv.status !== 'closed';
     return conv.status === c.filter;
   },
@@ -840,11 +888,11 @@ Object.assign(Component.prototype, {
       if (row._lastSeen !== m.id) {
         row._lastSeen = m.id;
         row.preview = String(m.body || '').slice(0, 200) || ((m.logs || []).length ? '📋 Shared a log' : (m.attachments || []).length ? '📎 Sent a file' : '');
-        const onScreen = viewing && !document.hidden && (cb.operator ? this.state.route === 'chat' : this.chatCustomerViewing());
+        const onScreen = viewing && !document.hidden && (cb.operator ? this.state.route === (c.kind === 'relay' ? 'relay' : 'chat') : this.chatCustomerViewing());
         if (!mine && !onScreen) row.unread = (row.unread || 0) + 1;
       }
     }
-    if (cb.operator && m.kind === 'comment' && !m.internal) {
+    if (cb.operator && m.kind === 'comment' && !m.internal && c.kind !== 'relay') {
       const onScreen = viewing && !document.hidden && this.state.route === 'chat';
       if (m.author_kind === 'customer' && !onScreen) this.chatAlert(m.conversation_id);
       else if (m.author_kind === 'operator') this.chatAlertSeen(m.conversation_id); // answered, here or elsewhere
@@ -1244,7 +1292,7 @@ Object.assign(Component.prototype, {
         ? '<span class="ccc-via" title="' + esc('Sent from ' + from + ', which receives mail for ' + (conv.customer_email || 'the customer') + '. It replied to our email directly, so it counts as theirs.') + '">by email from ' + esc(from) + '</span>'
         : '<span class="ccc-via">by email</span>';
     };
-    const flat = cb.operator || this.state.route === 'support';
+    const flat = cb.operator || this.state.route === 'support' || this.state.route === 'relay';
     let out = '';
     let lastDay = '';
     let prev = null;
@@ -2676,12 +2724,23 @@ Object.assign(Component.prototype, {
       chatHistory: [], chatHasHistory: false, chatNoHistory: false, supFilters: [], chatPending: [], chatDraftShow: false
     };
     if (!c) return off;
-    if (s.route !== 'chat') this._chatPrevRoute = s.route;
+    if (s.route !== 'chat' && s.route !== 'relay') this._chatPrevRoute = s.route;
+    // AI Relay mode while its screen is open, Chat everywhere else. Read the
+    // route again when the timer fires: openRelay() switches before it routes.
+    const wantKind = s.route === 'relay' ? 'relay' : 'chat';
+    if (c.kind !== wantKind) setTimeout(() => this.chatSetKind(this.state.route === 'relay' ? 'relay' : 'chat'), 0);
+    const relay = c.kind === 'relay';
     const conv = c.conv && c.conv.conversation;
     const live = !cb.live ? 'Refreshing every 30s' : c.wsState === 'live' ? 'Live' : c.fallbackTimer ? 'Reconnecting… (refreshing every 30s)' : c.wsState === 'connecting' ? 'Connecting…' : 'Reconnecting…';
     const liveFg = c.wsState === 'live' ? 'var(--ok)' : cb.live ? 'var(--warn)' : 'var(--ink-dim)';
 
-    const statusChip = x => x.status === 'closed' ? { label: isOp ? 'Closed' : 'Resolved', bg: 'var(--panel-2)', fg: 'var(--ink-dim)' }
+    const relayChip = x => ({
+      open: { label: 'Open', bg: 'var(--brand-soft)', fg: 'var(--brand-ink)' },
+      working: { label: 'Working on it', bg: 'var(--warn-soft)', fg: 'color-mix(in srgb,var(--warn) 75%,var(--ink))' },
+      answered: { label: 'Answered', bg: 'var(--ok-soft)', fg: 'color-mix(in srgb,var(--ok) 75%,var(--ink))' },
+      closed: { label: 'Closed', bg: 'var(--panel-2)', fg: 'var(--ink-dim)' }
+    })[x.relay_state] || { label: 'Open', bg: 'var(--brand-soft)', fg: 'var(--brand-ink)' };
+    const statusChip = x => x.kind === 'relay' ? relayChip(x) : x.status === 'closed' ? { label: isOp ? 'Closed' : 'Resolved', bg: 'var(--panel-2)', fg: 'var(--ink-dim)' }
       : x.status === 'snoozed' && isOp ? { label: 'Snoozed', bg: 'var(--warn-soft)', fg: 'color-mix(in srgb,var(--warn) 75%,var(--ink))' }
       : x.waiting_since && isOp ? { label: 'Waiting ' + this.chatAgo(x.waiting_since), bg: 'var(--brand-soft)', fg: 'var(--brand-ink)' }
       : { label: 'Open', bg: 'var(--ok-soft)', fg: 'color-mix(in srgb,var(--ok) 75%,var(--ink))' };
@@ -2693,11 +2752,13 @@ Object.assign(Component.prototype, {
       const on = x.id === c.id;
       const name = isOp ? (x.customer_name || x.customer_email || 'Guest') : x.subject;
       // In Active every row is open, so only Waiting earns a status chip there.
-      const chips = isOp && c.filter === 'open' && x.status === 'open' && !x.waiting_since ? [] : [statusChip(x)];
+      const chips = relay ? [statusChip(x)] : isOp && c.filter === 'open' && x.status === 'open' && !x.waiting_since ? [] : [statusChip(x)];
+      if (relay && x.pinned) chips.push({ label: '📌 Pinned', bg: 'var(--panel-2)', fg: 'var(--ink-dim)' });
+      if (relay && x.site_name) chips.push({ label: x.site_name, bg: 'var(--panel-2)', fg: 'var(--ink-dim)' });
       if (isOp && x.guest) chips.push({ label: 'Guest', bg: 'var(--panel-2)', fg: 'var(--ink-dim)' });
       if (isOp && x.triaged) chips.push({ label: 'Triaged by Grok Bot', bg: 'color-mix(in srgb,#7c5cff 12%,transparent)', fg: 'color-mix(in srgb,#7c5cff 80%,var(--ink))' });
       if (isOp && x.draft) chips.push({ label: x.draft === 'note' ? 'Draft note' : 'Draft reply', bg: 'color-mix(in srgb,var(--ok) 13%,transparent)', fg: 'color-mix(in srgb,var(--ok) 70%,var(--ink))' });
-      if (isOp && x.site_id) chips.push({ label: 'Site #' + x.site_id, bg: 'var(--panel-2)', fg: 'var(--ink-dim)' });
+      if (isOp && x.site_id && !relay) chips.push({ label: 'Site #' + x.site_id, bg: 'var(--panel-2)', fg: 'var(--ink-dim)' });
       return {
         key: 'c' + x.id, name, subject: isOp ? x.subject : plain(x.preview), preview: isOp ? (rowTyping(x.id) || plain(x.preview)) : '', ago: this.chatAgo(x.last_message_at),
         initials: this.chatInitials(isOp ? name : 'Support'), avBg: this.chatColor(isOp ? name : 'Support'),
@@ -2710,8 +2771,10 @@ Object.assign(Component.prototype, {
         ctx: e => this.chatConvCtx(e, x)
       };
     });
-    const counts = c.counts || {};
-    const filters = [['open', 'Active'], ['snoozed', 'Snoozed'], ['closed', 'Closed'], ['all', 'All']].map(([v, l]) => ({
+    const counts = (relay ? c.relayCounts : c.counts) || {};
+    const filterSet = relay ? [['open', 'Open'], ['working', 'Working'], ['answered', 'Answered'], ['closed', 'Closed'], ['all', 'All']]
+      : [['open', 'Active'], ['snoozed', 'Snoozed'], ['closed', 'Closed'], ['all', 'All']];
+    const filters = filterSet.map(([v, l]) => ({
       label: l, count: counts[v === 'all' ? 'total' : v] !== undefined ? Number(counts[v === 'all' ? 'total' : v]).toLocaleString() : '',
       bg: c.filter === v ? 'var(--panel-2)' : 'transparent', fg: c.filter === v ? 'var(--ink)' : 'var(--ink-dim)',
       go: () => { if (c.filter !== v) { c.filter = v; this.chatLoadList(); } }
@@ -2720,7 +2783,15 @@ Object.assign(Component.prototype, {
     const note = isOp && s.chatMode === 'note';
     const ty = conv && c.typing[conv.id] && c.typing[conv.id].until > Date.now();
     const custFirst = conv ? String(conv.customer_name || 'the customer').split(' ')[0] : '';
-    const actions = !conv || !isOp ? [] : [
+    const actions = !conv || !isOp ? [] : relay ? [
+      ...(conv.status === 'closed' ? [] : [conv.working_at
+        ? { label: 'Stop working', title: 'No longer working on it', go: () => this.chatPatch({ working: false }, 'No longer marked working'), primary: false }
+        : { label: 'Mark working on it', go: () => this.chatPatch({ working: true }, 'Marked working on it'), primary: false }]),
+      conv.status === 'closed'
+        ? { label: 'Reopen', go: () => this.chatPatch({ status: 'open' }, 'Reopened'), primary: false }
+        : { label: 'Close', go: () => this.chatPatch({ status: 'closed' }, conv.pinned ? 'Closed. The customer keeps it in Active (pinned)' : 'Closed'), primary: true }
+    ].map(a => Object.assign(a, { bg: a.primary ? 'var(--brand)' : 'var(--paper)', fg: a.primary ? 'white' : 'var(--ink)', bd: a.primary ? 'var(--brand)' : 'var(--rule)',
+      title: a.title || a.label, clock: false, iconOnly: '0' })) : [
       conv.status === 'closed'
         ? { label: 'Reopen', go: () => this.chatPatch({ status: 'open' }, 'Reopened'), primary: false }
         : { label: 'Close', go: () => this.chatPatch({ status: 'closed' }, 'Closed'), primary: true },
@@ -2794,10 +2865,18 @@ Object.assign(Component.prototype, {
     const pushLabel = { off: 'Turn on notifications', busy: 'Turning on…', on: 'Notifications on', denied: 'Notifications blocked', install: 'Get notifications' }[push.state] || (soundOn ? 'Chime on' : 'Chime muted');
 
     return {
-      showChat: isOp && s.route === 'chat',
-      chatExit: () => this.setState({ route: this._chatPrevRoute && this._chatPrevRoute !== 'chat' ? this._chatPrevRoute : 'home' }),
+      showChat: isOp && (s.route === 'chat' || (s.route === 'relay' && relay)),
+      chatExit: () => this.setState({ route: this._chatPrevRoute && this._chatPrevRoute !== 'chat' && this._chatPrevRoute !== 'relay' ? this._chatPrevRoute : 'home' }),
+      chatTitle: relay ? 'AI Relay' : 'Chat', chatTabsShow: !relay, chatIsRelay: relay,
+      chatSearchHint: relay ? 'Search requests, people and messages' : 'Search names, emails and messages',
+      chatNewTitle: relay ? 'New AI Relay request for a customer' : 'New message to a customer',
+      chatPickText: relay ? 'Pick a request.' : 'Pick a conversation.',
+      // Relay replies: keep it marked working, or skip the email.
+      chatRelayOpts: isOp && relay && !!conv && !note,
+      chatRelayWorkingOn: c.relayWorking ? '1' : '0', chatRelayWorkingMark: c.relayWorking ? '✓' : '○', chatRelayWorkingGo: () => { c.relayWorking = !c.relayWorking; this.setState({}); },
+      chatRelayNoEmailOn: c.relayNoEmail ? '1' : '0', chatRelayNoEmailMark: c.relayNoEmail ? '✓' : '○', chatRelayNoEmailGo: () => { c.relayNoEmail = !c.relayNoEmail; this.setState({}); },
       chatLiveLabel: live, chatLiveFg: liveFg,
-      chatPushShow: isOp, chatPushLabel: pushLabel, chatPushIsOn: push.state === 'on', chatPushFg: push.state === 'on' ? 'var(--brand-ink)' : 'var(--ink)',
+      chatPushShow: isOp && !relay, chatPushLabel: pushLabel, chatPushIsOn: push.state === 'on', chatPushFg: push.state === 'on' ? 'var(--brand-ink)' : 'var(--ink)',
       chatPushGo: e => this.chatPushButton(e),
       chatNewGo: () => this.chatNewForCustomer(),
       chatOpNew: opNew,
@@ -2829,7 +2908,7 @@ Object.assign(Component.prototype, {
       chatQ: c.q, onChatQ: e => { c.q = e.target.value; clearTimeout(c.qTimer); c.qTimer = setTimeout(() => this.chatLoadList(), 300); this.setState({}); },
       chatFilters: filters, chatRows: rows,
       chatListLoading: c.loading && !c.list.length, chatEmpty: !c.loading && !c.list.length,
-      chatEmptyText: c.q.trim() ? 'No conversations match.' : isOp ? (c.filter === 'open' ? 'Nothing active. 🎉' : 'Nothing here.') : c.filter === 'open' ? 'No open conversations.' : c.filter === 'closed' ? 'Nothing resolved yet.' : 'No conversations yet.',
+      chatEmptyText: c.q.trim() ? (relay ? 'No requests match.' : 'No conversations match.') : isOp && relay ? ({ open: 'Nothing waiting on us. 🎉', working: 'Nothing marked working.', answered: 'Nothing waiting on customers.' })[c.filter] || 'Nothing here.' : isOp ? (c.filter === 'open' ? 'Nothing active. 🎉' : 'Nothing here.') : c.filter === 'open' ? 'No open conversations.' : c.filter === 'closed' ? 'Nothing resolved yet.' : 'No conversations yet.',
       chatMore: c.more, chatLoadMore: () => this.chatLoadList(true, true),
       chatNoConv: !c.id && !c.newDraft, chatConvLoading: c.convLoading, chatHasErr: !!c.convErr, chatErr: c.convErr,
       chatHasConv: !!conv,
@@ -2840,7 +2919,8 @@ Object.assign(Component.prototype, {
       chatSub: conv ? [conv.customer_email || (conv.guest ? 'Guest' : ''),
         // Teammates on a shared conversation, by name.
         ...(() => { const t = ((c.conv && c.conv.participants) || []).filter(p => p.member && p.status === 'active').map(p => p.name || p.email); return t.length ? ['with ' + (t.length < 3 ? t.join(' and ') : t.slice(0, 2).join(', ') + ' and ' + (t.length - 2) + ' more')] : []; })(),
-        conv.source === 'intercom' ? 'Imported from Intercom' : 'Started in chat', 'Opened ' + this.chatAgo(conv.created_at) + ' ago'].filter(Boolean).join(' · ') : '',
+        relay ? (conv.site_name ? 'AI Relay · ' + conv.site_name : 'AI Relay') : conv.source === 'intercom' ? 'Imported from Intercom' : 'Started in chat',
+        relay && conv.pinned ? 'Pinned by the customer' : '', 'Opened ' + this.chatAgo(conv.created_at) + ' ago'].filter(Boolean).join(' · ') : '',
       chatStatusLabel: conv ? statusChip(conv).label : '', chatStatusBg: conv ? statusChip(conv).bg : '', chatStatusFg: conv ? statusChip(conv).fg : '',
       chatActions: actions,
       chatThreadRef: el => this.chatThreadRef(el),
@@ -2856,7 +2936,10 @@ Object.assign(Component.prototype, {
       onChatBody: e => this.chatBodyInput(e.target, isOp),
       chatKey: e => {
         if (this.chatMentionKey(e)) return;
-        if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); this.chatSend(); }
+        // AI Relay messages run long: Enter is a new line, ⌘/Ctrl+Enter sends.
+        if (relay && e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.isComposing) { e.preventDefault(); this.chatSend(); }
+        else if (relay && e.key === 'Enter') { /* new line */ }
+        else if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); this.chatSend(); }
         // Up in an empty composer edits your last message, as in Slack.
         else if (e.key === 'ArrowUp' && !e.target.value && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey && this.chatEditLast()) e.preventDefault();
       },
@@ -2881,11 +2964,15 @@ Object.assign(Component.prototype, {
       chatUploading: !!s.chatSending && c.files.length > 0,
       chatUploadLabel: 'Uploading ' + (c.files.length === 1 ? '1 file' : c.files.length + ' files') + '…',
       chatBoxBg: note ? 'var(--ccc-note)' : 'var(--panel)', chatBoxRule: note ? 'var(--ccc-note-rule)' : 'var(--rule)',
-      chatPlaceholder: note ? 'Write an internal note. Only staff can see it.' : isOp && !c.id ? 'Write your message…' : isOp ? 'Reply to ' + custFirst : c.id ? 'Write a reply…' : 'How can we help?',
+      chatPlaceholder: note ? 'Write an internal note. Only staff can see it.' : isOp && !c.id ? 'Write your message…' : isOp ? 'Reply to ' + custFirst
+        : relay && c.id && conv && conv.status === 'closed' ? 'Reply to reopen this request…' : relay && c.id ? 'Add details or ask for changes. Type @ to mention a site.'
+        : relay ? 'Describe what you want built or changed. Type @ to mention a site.' : c.id ? 'Write a reply…' : 'How can we help?',
       chatNewHint: !newTo ? 'Choose who to message, then write it here. Enter sends.'
         : newToAcc && newToAcc.chat === false ? 'Chat isn’t on for ' + newToFirst + ' yet, so this goes to ' + newTo.email + ' by email right away. Their reply to that email comes back here.'
         : newToFirst + (also.length ? ' and ' + (also.length === 1 ? (also[0].name || also[0].email).split(' ')[0] : also.length + ' others') + ' see' : ' sees') + ' this in the Manager. If it’s still unread after 10 minutes (5 if they’re offline), it goes to ' + newTo.email + (also.length ? ' and the others' : '') + ' by email.',
-      chatHint: note ? 'Internal notes are never shown to the customer. **bold**, _italic_, `code` and - lists work.' : isOp ? 'Enter sends, Shift+Enter for a new line. **bold**, _italic_, `code` and - lists work.' + (conv && conv.guest ? ' This contact has no Manager login, so they won’t see replies here.' : '') : '',
+      chatHint: note ? 'Internal notes are never shown to the customer. **bold**, _italic_, `code` and - lists work.'
+        : isOp && relay ? '⌘+Enter sends. ' + (c.relayNoEmail ? 'No email: the customer sees it in their dashboard.' : 'The customer gets it by email right away.')
+        : isOp ? 'Enter sends, Shift+Enter for a new line. **bold**, _italic_, `code` and - lists work.' + (conv && conv.guest ? ' This contact has no Manager login, so they won’t see replies here.' : '') : '',
       chatTypingShow: !!ty,
       // Operator sidebar
       chatCustName: conv ? (conv.customer_name || 'Guest') : '', chatCustEmail: conv ? (conv.customer_email || '') : '',
@@ -2904,8 +2991,8 @@ Object.assign(Component.prototype, {
       chatCustCtx: e => this.chatCustCtx(e),
       chatHasHistory: hist.length > 0, chatNoHistory: !!conv && hist.length === 0,
       // Customer widget
-      chatWidgetShow: !isOp && !s.dockOpen && s.route !== 'support',
-      chatWidgetOpen: !isOp && !!s.chatWidgetOpen && s.route !== 'support',
+      chatWidgetShow: !isOp && !s.dockOpen && s.route !== 'support' && s.route !== 'relay',
+      chatWidgetOpen: !isOp && !!s.chatWidgetOpen && s.route !== 'support' && s.route !== 'relay',
       // "View history": the Support page, on the conversation the panel had open.
       chatWHistory: () => this.setState({ route: 'support', chatWidgetOpen: false, chatWView: 'home' }),
       // The panel lists everything recent; the Support page keeps its own filter (Open by default).
@@ -2927,9 +3014,9 @@ Object.assign(Component.prototype, {
       chatWCanResolve: !!(conv && conv.status !== 'closed'),
       chatWResolve: () => this.chatPatch({ status: 'closed' }, 'Marked as resolved'),
       // Customer Support page
-      supFilters: [['all', 'All'], ['open', 'Open'], ['closed', 'Resolved']].map(([v, l]) => ({
+      supFilters: (relay ? [['active', 'Active'], ['inactive', 'Closed'], ['all', 'All']] : [['all', 'All'], ['open', 'Open'], ['closed', 'Resolved']]).map(([v, l]) => ({
         label: l, bg: c.filter === v ? 'var(--paper)' : 'transparent', fg: c.filter === v ? 'var(--ink)' : 'var(--ink-dim)', shadow: c.filter === v ? 'var(--shadow-sm)' : 'none',
-        go: () => { c.supFilter = v; if (c.filter !== v) { c.filter = v; this.chatLoadList(); } }
+        go: () => { if (!relay) c.supFilter = v; if (c.filter !== v) { c.filter = v; this.chatLoadList(); } }
       })),
       supNew: () => { this.chatOpen(0); c.newDraft = true; c.newSite = ''; c.siteQ = ''; this._chatFocus = true; this.setState({}); },
       // Optional "About a site" on a new message: the customer's own sites
@@ -2941,21 +3028,47 @@ Object.assign(Component.prototype, {
       supSites: siteHits.slice(0, 8).map(x => ({ name: x.name, sub: siteManyAccounts ? (x.account || '') : '', go: () => { c.newSite = x.id; c.siteQ = ''; this._chatFocus = true; this.setState({}); } })),
       supSitesMore: siteHits.length > 8 ? (siteHits.length - 8) + ' more. Type to narrow it down.' : '',
       supSitesNone: siteHits.length === 0,
-      supNewSub: newSite ? 'About ' + newSite.name : (c.online ? 'We’re online now' : 'We’ll reply by email if you leave'),
+      supNewSub: relay ? (newSite ? 'For ' + newSite.name + '. ' : '') + 'We reply within a day, here and by email.' : newSite ? 'About ' + newSite.name : (c.online ? 'We’re online now' : 'We’ll reply by email if you leave'),
+      // AI Relay wording on the shared Support page.
+      supIsRelay: relay,
+      supListTitle: relay ? 'Your requests' : 'Your conversations',
+      supNewLabel: relay ? 'New request' : 'New message',
+      supNewTitle: relay ? 'New request' : 'New message',
+      supNewIntro: relay ? 'Tell us what you want built or changed: a new page, a design change, new content, a fix. Pick the site, or mention one with @. There is no charge for work on your existing sites.'
+        : 'Tell us what\'s going on. If it\'s about one of your sites, pick it so we know where to look.',
+      supSiteLabel: relay ? 'Which site' : 'About a site',
+      supSubjectShow: relay && !!(c.newDraft && !c.id),
+      supSubject: c.newSubject || '', onSupSubject: e => { c.newSubject = e.target.value; },
+      supSearchHint: relay ? 'Search your requests' : 'Search your messages',
+      supCanPin: relay && !!conv, supPinned: !!(conv && conv.pinned),
+      supPinLabel: conv && conv.pinned ? 'Unpin' : 'Pin',
+      supPinTip: conv && conv.pinned ? 'Let this request leave Active once it is closed' : 'Keep this request in Active, even after we close it, for ongoing work',
+      supPinGo: () => conv && this.chatPatch({ pinned: !conv.pinned }, conv.pinned ? 'Unpinned' : 'Pinned. It stays in Active until you unpin it'),
+      supResolveLabel: relay ? 'Close' : 'Resolve',
+      supSideTitle: relay ? 'How AI Relay works' : 'Support team',
+      supRelaySide: relay, supChatSide: !relay,
+      supThisLabel: relay ? 'This request' : 'This conversation',
+      supPinnedClosed: relay && !!conv && conv.pinned && conv.status === 'closed',
+      supEmailText: relay ? 'Every reply we send arrives by email too. Answer the email and it lands here in the same request.'
+        : 'When you\'re away we email our replies. Answer the email and it lands here in the same conversation.',
       supNewDraft: !!(c.newDraft && !c.id), supComposer: !!conv || !!(c.newDraft && !c.id),
       supPick: !c.id && !c.newDraft && (c.loading || c.list.length > 0 || !!c.q.trim()),
       supNone: !c.loading && !c.list.length && !c.q.trim() && !c.id && !c.newDraft,
-      supNoneTitle: c.filter === 'open' ? 'Nothing open right now' : c.filter === 'closed' ? 'Nothing resolved yet' : 'No conversations yet',
-      supNoneText: c.filter === 'all' ? 'Ask about a site, billing or anything else. Every conversation stays here, including replies you send by email.' : 'Start a new conversation, or look under All for past ones.',
+      supNoneTitle: relay ? (c.filter === 'active' ? 'Ask for anything on your sites' : 'Nothing here yet') : c.filter === 'open' ? 'Nothing open right now' : c.filter === 'closed' ? 'Nothing resolved yet' : 'No conversations yet',
+      supNoneText: relay ? 'New pages, design changes, content updates, fixes. Tell us what you need, attach anything that helps, and we reply within a day.'
+        : c.filter === 'all' ? 'Ask about a site, billing or anything else. Every conversation stays here, including replies you send by email.' : 'Start a new conversation, or look under All for past ones.',
+      supNoneButton: relay ? 'Start a request' : 'Send us a message',
       supLetter: conv ? (String(conv.subject || '?').trim().charAt(0).toUpperCase() || '?') : '', supLetterBg: conv ? this.chatColor(conv.subject || String(conv.id)) : '',
       supMeta: conv ? ['Started' + (supMsgs[0] ? ' by ' + (supMsgs[0].author_kind === 'customer' ? ((supMsgs[0].author_user_id || conv.customer_user_id) === cb.userId ? 'you' : (supMsgs[0].author_name || conv.customer_name || 'your teammate')) : (supMsgs[0].author_name || brand)) : '') + ' on ' + fullDate(conv.created_at), supReplies === 1 ? '1 reply' : supReplies + ' replies'].join(' · ') : '',
       ...this.chatTeamVals(),
       supCanResolve: !!(conv && conv.status !== 'closed'),
-      supHint: conv && conv.status === 'closed' ? 'This conversation is resolved. Replying reopens it.' : 'Enter sends, Shift+Enter for a new line.' + (c.online ? '' : ' If you leave, we’ll reply by email.'),
+      supHint: relay ? (conv && conv.status === 'closed' ? (conv.pinned ? 'Closed, and kept in Active because you pinned it. ' : 'Closed. ') + 'Replying reopens it. ⌘+Enter sends.' : '⌘+Enter sends. We reply within a day, here and by email.')
+        : conv && conv.status === 'closed' ? 'This conversation is resolved. Replying reopens it.' : 'Enter sends, Shift+Enter for a new line.' + (c.online ? '' : ' If you leave, we’ll reply by email.'),
       supStarted: conv ? fullDate(conv.created_at) : '', supLast: conv ? fullDate(conv.last_message_at) : '',
       supHasSite: !!supSite, supSiteName: supSite ? supSite.name : '', supOpenSite: () => { if (supSite) this.openSite(supSite.id); },
       supOnlineLabel: c.online ? 'We’re online now' : 'Away right now', supOnlineSub: c.online ? 'Replies usually arrive here in minutes.' : 'Leave a message and we’ll reply here and by email.',
-      supTotal: c.list.length ? (c.list.length + (c.more ? '+' : '') + (c.filter === 'open' ? ' open' : c.filter === 'closed' ? ' resolved' : c.list.length === 1 ? ' conversation' : ' conversations')) : ''
+      supTotal: c.list.length ? (c.list.length + (c.more ? '+' : '') + (relay ? (c.filter === 'active' ? ' active' : c.filter === 'inactive' ? ' closed' : c.list.length === 1 ? ' request' : ' requests')
+        : c.filter === 'open' ? ' open' : c.filter === 'closed' ? ' resolved' : c.list.length === 1 ? ' conversation' : ' conversations')) : ''
     };
   }
 

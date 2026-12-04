@@ -1,4 +1,7 @@
 // CaptainCore v3 — AI Relay projects (mixin).
+// AI Relay itself now runs on Chat (route 'relay', chat.js in relay mode,
+// openRelay below). What is left here is the older project page for
+// new-site builds, at /ai-relay/projects/<id> (route 'relayProject').
 // A project is a customer build started on the public AI Relay page. Until it
 // launches it is NOT a site: it shows as its own card on the Sites page and
 // opens a project page with everything the customer sent, a message thread
@@ -23,9 +26,18 @@ Object.assign(Component.prototype, {
     }).catch(() => { this._rlLoading = false; this._relayProjects = []; this.setState({}); });
   },
 
+  // AI Relay: the chat-powered section, optionally opened on a request.
   openRelay(id) {
+    const c = this.chatInit && this.chatInit();
+    this.setState({ route: 'relay', paletteOpen: false, chatWidgetOpen: false });
+    if (!c) return;
+    this.chatSetKind('relay');
+    if (id) this.chatOpen(Number(id) || 0);
+  },
+
+  openRelayProject(id) {
     this._rlUploads = [];
-    this.setState({ route: 'relay', relayId: String(id), paletteOpen: false, rlBody: '', rlSending: false,
+    this.setState({ route: 'relayProject', relayId: String(id), paletteOpen: false, rlBody: '', rlSending: false,
       rlStatus: '', rlPreview: '', rlSite: '', rlSaving: false, rlLaunching: false });
     if (this._hydrated) this.loadRelay(id);
   },
@@ -127,7 +139,7 @@ Object.assign(Component.prototype, {
   // Right-click a project on the Sites page (operators).
   relayCtxEntries(p) {
     return [
-      { label: 'Open project', act: () => this.openRelay(p.id) },
+      { label: 'Open project', act: () => this.openRelayProject(p.id) },
       ...(p.preview_url ? [{ label: 'Open preview', act: () => this.safeOpen(p.preview_url) }] : []),
       ...(p.site_id ? [{ label: 'Open site', act: () => this.openSite(String(p.site_id)) }] : []),
       { label: 'Copy project link', act: () => this.ctxCopy(location.origin + '/account/ai-relay/' + p.id, 'Project link') },
@@ -187,7 +199,7 @@ Object.assign(Component.prototype, {
     const human = b => b < 1024 ? b + ' B' : b < 1048576 ? Math.round(b / 1024) + ' KB' : (b / 1048576).toFixed(1) + ' MB';
 
     // ── Sites page cards ──
-    const out = { rlShow: false, rlRows: [], rlWaitShow: false, rlHasWait: false, rlWaitRows: [], rlHasHidden: false, rlHidOpen: false, rlHidRows: [], showRelay: s.route === 'relay' };
+    const out = { rlShow: false, rlRows: [], rlWaitShow: false, rlHasWait: false, rlWaitRows: [], rlHasHidden: false, rlHidOpen: false, rlHidRows: [], showRelay: s.route === 'relayProject' };
     if (this._hydrated && s.route === 'sites' && this._relayProjects === undefined && !this._rlLoading)
       setTimeout(() => this.loadRelayProjects(), 0);
     const all = (this._relayProjects || []).filter(p => p.status === 'building' || p.status === 'preview');
@@ -200,7 +212,7 @@ Object.assign(Component.prototype, {
     const waiting = isOp ? all.filter(p => p.last_author === 'staff' && !p.hidden) : [];
     const list = all.filter(p => !waiting.includes(p) && !hidden.includes(p));
     const names = rows => rows.map((p, i) => ({ id: 'rlw' + p.id, name: p.name, sep: i < rows.length - 1 ? ',' : '',
-      tip: (p.account || '') + ' · ' + p.status_label + ' · last reply ' + when(p.last_message_at), open: () => this.openRelay(p.id),
+      tip: (p.account || '') + ' · ' + p.status_label + ' · last reply ' + when(p.last_message_at), open: () => this.openRelayProject(p.id),
       ctx: isOp ? (e) => this.openCtxMenu(e, this.relayCtxEntries(p)) : undefined }));
     out.rlWaitRows = names(waiting);
     out.rlHasWait = waiting.length > 0;
@@ -218,11 +230,11 @@ Object.assign(Component.prototype, {
         return { id: 'rl' + p.id, name: p.name, acc: p.account, status: p.status_label, chipBg: c.bg, chipFg: c.fg,
           sub: 'Updated ' + when(p.last_message_at), canLaunch: !!p.can_launch && !isOp,
           ctx: isOp ? (e) => this.openCtxMenu(e, this.relayCtxEntries(p)) : undefined,
-          open: () => this.openRelay(p.id) };
+          open: () => this.openRelayProject(p.id) };
       });
     }
 
-    if (s.route !== 'relay') return out;
+    if (s.route !== 'relayProject') return out;
 
     // ── Project page ──
     const rel = this._relay;
