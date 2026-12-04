@@ -179,7 +179,8 @@ class Mailer {
         $brand_color = $config->colors->primary ?? '#123E8C';
         $site_name   = get_bloginfo( 'name' );
         $id          = (int) $conversation->chat_conversation_id;
-        $link        = esc_url( home_url( '/account/chat/' . $id ) );
+        $relay       = ( $conversation->kind ?? 'chat' ) === 'relay';
+        $link        = esc_url( home_url( '/account/' . ( $relay ? 'ai-relay/' : 'chat/' ) . $id ) );
         $names       = array_values( array_unique( array_map( fn( $r ) => (string) $r->author_name, $replies ) ) );
         $who         = $names[0] !== '' ? $names[0] : $site_name;
         // Same subject on every email of a conversation, so mail apps thread them.
@@ -227,11 +228,11 @@ class Mailer {
                 </div>";
         }
         $how = $reply_address !== ''
-            ? ( $can_open ? 'Reply to this email to answer, or open the conversation.' : 'Reply to this email to answer.' )
-            : 'Open the conversation to reply.';
+            ? ( $can_open ? 'Reply to this email to answer, or open the ' . ( $relay ? 'request' : 'conversation' ) . '.' : 'Reply to this email to answer.' )
+            : 'Open the ' . ( $relay ? 'request' : 'conversation' ) . ' to reply.';
         $button = $can_open ? "
             <div style='text-align: center;'>
-                <a href='{$link}' style='display: inline-block; background-color: {$brand_color}; color: #ffffff; text-decoration: none; font-weight: 700; font-size: 15px; padding: 12px 24px; border-radius: 8px;'>Open conversation</a>
+                <a href='{$link}' style='display: inline-block; background-color: {$brand_color}; color: #ffffff; text-decoration: none; font-weight: 700; font-size: 15px; padding: 12px 24px; border-radius: 8px;'>" . ( $relay ? 'Open request' : 'Open conversation' ) . "</a>
             </div>" : '';
         $history = '';
         foreach ( $earlier as $r ) {
@@ -999,6 +1000,28 @@ class Mailer {
         }
         $body = $message ? self::ai_relay_message_html( $message ) : '';
         self::send_ai_relay_button_email( get_option( 'admin_email' ), $subject, $subject, $intro, self::ai_relay_project_url( $project ), "Open the project &rarr;", "Reply from the project page in CaptainCore.", $body );
+    }
+
+    /**
+     * To staff: a new AI Relay request, or a customer's reply on one. Relay
+     * runs on a day's turnaround, so this email (not a phone push) is the
+     * nudge, and the daily pass works the AI Relay queue.
+     */
+    static public function send_relay_staff_notice( $conversation, $message, $is_new = false ) {
+        if ( ! $conversation ) {
+            return;
+        }
+        $who     = trim( (string) $conversation->contact_name ) !== '' ? $conversation->contact_name . ' <' . $conversation->contact_email . '>' : 'A customer';
+        $site    = ! empty( $conversation->site_id ) ? Sites::get( (int) $conversation->site_id ) : null;
+        $subject = ( $is_new ? 'New AI Relay request: ' : 'AI Relay reply: ' ) . $conversation->subject;
+        $intro   = $is_new ? "{$who} opened an AI Relay request" . ( $site ? " for {$site->name}." : '.' ) : "{$who} replied on an AI Relay request" . ( $site ? " for {$site->name}." : '.' );
+        $body    = trim( (string) ( $message['body'] ?? '' ) );
+        $html    = $body !== '' ? "<div style='margin: 20px 0 0; padding: 15px 15px 3px; background: #F5F7FA; border-radius: 6px; text-align: left; color: #15181D;'>" . strtr( Chat::markdown_html( $body ), [ '<p>' => "<p style='margin: 0 0 12px;'>" ] ) . '</div>' : '';
+        $files   = count( (array) ( $message['attachments'] ?? [] ) );
+        if ( $files ) {
+            $html .= "<p style='margin: 12px 0 0; font-size: 14px; color: #666D7A; text-align: left;'>{$files} file(s) attached.</p>";
+        }
+        self::send_ai_relay_button_email( get_option( 'admin_email' ), $subject, $subject, $intro, home_url( '/account/ai-relay/' . (int) $conversation->chat_conversation_id ), 'Open the request &rarr;', 'Reply from AI Relay in CaptainCore.', $html );
     }
 
     /**

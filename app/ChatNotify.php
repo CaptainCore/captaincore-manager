@@ -115,14 +115,15 @@ class ChatNotify {
 	 * connections got it live (null: unknown). An earlier deadline already
 	 * set is kept, so a quick follow-up never delays the email.
 	 */
-	public static function schedule( $conversation_id, $online ) {
+	public static function schedule( $conversation_id, $online, $delay = null ) {
 		global $wpdb;
 		$conversation = ChatConversations::get( (int) $conversation_id );
 		if ( ! $conversation || (int) $conversation->user_id <= 0 ) {
 			return;
 		}
-		$delay = ! Chat::enabled_for( (int) $conversation->user_id ) ? 0
-			: (int) apply_filters( 'captaincore_chat_email_delay', $online ? self::DELAY_ONLINE : self::DELAY_OFFLINE, $online );
+		// $delay (seconds) overrides the live-chat wait: AI Relay sends at once.
+		$delay = $delay !== null ? (int) $delay : ( ! Chat::enabled_for( (int) $conversation->user_id ) ? 0
+			: (int) apply_filters( 'captaincore_chat_email_delay', $online ? self::DELAY_ONLINE : self::DELAY_OFFLINE, $online ) );
 		$at    = gmdate( 'Y-m-d H:i:s', time() + max( 0, $delay ) );
 		$c     = $wpdb->base_prefix . 'captaincore_chat_conversations';
 		$wpdb->query( $wpdb->prepare(

@@ -35,6 +35,17 @@ if ( ! defined( 'ABSPATH' ) ) {
  *     message. A reply takes only public logs from a site the customer can
  *     use; a note takes any. The card shows the log as it is now.
  *
+ * AI Relay rides on the same conversations with kind 'relay': a request to
+ * build or change something on a site, answered within a day rather than
+ * live. Relay conversations stay out of the Chat inbox, its counts, triage
+ * and alerts, and have their own screen. Their queue state is derived:
+ *   open      waiting on staff (the customer spoke last)
+ *   working   staff marked it in progress (working_at); any comment clears it
+ *   answered  staff replied, waiting on the customer
+ *   closed    done; a customer comment reopens it
+ * A customer may pin one: it stays in their Active list after a close.
+ * Staff replies on a relay conversation are emailed right away.
+ *
  * Customer access follows the `captaincore_chat_mode` site option:
  *   off      operators only (history, imports). Customers keep Intercom.
  *   preview  plus customers with user meta captaincore_chat_preview = 1.
@@ -45,6 +56,17 @@ class Chat {
 	const MAX_BODY    = 10000;
 	const MAX_SUBJECT = 200;
 	const STATUSES    = [ 'open', 'snoozed', 'closed' ];
+	const KINDS       = [ 'chat', 'relay' ];
+	// Relay list filters (status param when kind=relay), as SQL on c.
+	const RELAY_FILTERS = [
+		'open'     => "c.status <> 'closed' AND c.waiting_since IS NOT NULL AND c.working_at IS NULL",
+		'working'  => "c.status <> 'closed' AND c.working_at IS NOT NULL",
+		'answered' => "c.status <> 'closed' AND c.waiting_since IS NULL AND c.working_at IS NULL",
+		'closed'   => "c.status = 'closed'",
+		// The customer's Active list: anything not closed, and anything pinned.
+		'active'   => "(c.status <> 'closed' OR c.pinned = 1)",
+		'inactive' => "c.status = 'closed' AND c.pinned = 0",
+	];
 	const MODES       = [ 'off', 'preview', 'on' ];
 	// Raster images display in the thread. Everything else (SVG included,
 	// it can carry script) is always a download.
@@ -186,7 +208,8 @@ class Chat {
 		$m     = $wpdb->base_prefix . 'captaincore_chat_messages';
 		$r     = $wpdb->base_prefix . 'captaincore_chat_reads';
 		$d     = $wpdb->base_prefix . 'captaincore_chat_drafts';
-		$where = [ '1=1' ];
+		$kind  = in_array( $q['kind'] ?? '', self::KINDS, true ) ? $q['kind'] : 'chat';
+		$where = [ $wpdb->prepare( 'c.kind = %s', $kind ) ];
 		// Unread: the other side's comments after both the viewer's read mark
 		// and the last reply from the viewer's side (replying means reading).
 		$args  = [ $operator ? 'customer' : 'operator', (int) $user_id, $operator ? 'operator' : 'customer' ];
@@ -227,7 +250,11 @@ class Chat {
 			}
 		}
 		$status = (string) ( $q['status'] ?? '' );
-		if ( ! $operator && $status === 'open' ) {
+		if ( $kind === 'relay' && isset( self::RELAY_FILTERS[ $status ] ) ) {
+			$where[] = self::RELAY_FILTERS[ $status ];
+		} elseif ( $kind === 'relay' ) {
+			// 'all' or nothing: no status filter.
+		} elseif ( ! $operator && $status === 'open' ) {
 			// A snoozed conversation is still open as far as the customer knows.
 			$where[] = "c.status IN ('open', 'snoozed')";
 		} elseif ( $status === 'waiting' ) {
@@ -262,13 +289,40 @@ class Chat {
 		}, $rows ?: [] );
 	}
 
-	/** Inbox filter counts for operators. */
+	/** Inbox filter counts for operators (Chat only; relay_counts() has AI Relay's). */
 	public static function counts() {
 		global $wpdb;
 		$c   = $wpdb->base_prefix . 'captaincore_chat_conversations';
 		$row = $wpdb->get_row( "SELECT SUM(status = 'open' AND waiting_since IS NOT NULL) waiting, SUM(status = 'open') open,
-			SUM(status = 'snoozed') snoozed, SUM(status = 'closed') closed, COUNT(*) total FROM $c", ARRAY_A );
+			SUM(status = 'snoozed') snoozed, SUM(status = 'closed') closed, COUNT(*) total FROM $c WHERE kind = 'chat'", ARRAY_A );
 		return array_map( 'intval', $row ?: [ 'waiting' => 0, 'open' => 0, 'snoozed' => 0, 'closed' => 0, 'total' => 0 ] );
+	}
+
+	/**
+	 * AI Relay counts. Operators: each queue filter. Customers: their
+	 * Active total and how many hold a staff reply they have not read.
+	 */
+	public static function relay_counts( $user_id ) {
+		global $wpdb;
+		$c = $wpdb->base_prefix . 'captaincore_chat_conversations';
+		if ( self::is_operator( $user_id ) ) {
+			$sums = [];
+			foreach ( [ 'open', 'working', 'answered', 'closed' ] as $key ) {
+				$sums[] = 'SUM(' . self::RELAY_FILTERS[ $key ] . ") `$key`";
+			}
+			$row = $wpdb->get_row( 'SELECT ' . implode( ', ', $sums ) . ", COUNT(*) total FROM $c c WHERE c.kind = 'relay'", ARRAY_A );
+			return array_map( 'intval', $row ?: [] );
+		}
+		if ( ! self::enabled_for( $user_id ) ) {
+			return [ 'active' => 0, 'unread' => 0 ];
+		}
+		$active = 0;
+		$unread = 0;
+		foreach ( self::conversations( $user_id, [ 'kind' => 'relay', 'status' => 'active', 'limit' => 100 ] ) as $row ) {
+			$active++;
+			$unread += ( $row['unread'] ?? 0 ) > 0 ? 1 : 0;
+		}
+		return [ 'active' => $active, 'unread' => $unread ];
 	}
 
 	/**
@@ -390,9 +444,14 @@ class Chat {
 			$account_id = $accounts[0];
 		}
 
+		$kind = ( $input['kind'] ?? '' ) === 'relay' ? 'relay' : 'chat';
+		if ( $kind === 'relay' && $site_id === 0 ) {
+			$site_id = self::mentioned_site( (int) $user_id, $body );
+		}
 		$user = get_userdata( $user_id );
 		$now  = gmdate( 'Y-m-d H:i:s' );
 		$id   = ChatConversations::insert( [
+			'kind'            => $kind,
 			'user_id'         => (int) $user_id,
 			'account_id'      => $account_id,
 			'site_id'         => $site_id,
@@ -415,7 +474,12 @@ class Chat {
 		$message      = self::attach( $id, $message, $files );
 		$conversation = self::present_conversation( ChatConversations::get( $id ), false );
 		self::emit( 'conversation.created', $conversation, $message );
-		ChatPush::customer_message( $conversation, $message );
+		if ( $kind === 'relay' ) {
+			// A day's turnaround: an email to staff, no phone push.
+			Mailer::send_relay_staff_notice( ChatConversations::get( $id ), $message, true );
+		} else {
+			ChatPush::customer_message( $conversation, $message );
+		}
 		return [ 'conversation' => $conversation, 'messages' => [ $message ] ];
 	}
 
@@ -477,7 +541,9 @@ class Chat {
 
 		$operator = get_userdata( $operator_id );
 		$now      = gmdate( 'Y-m-d H:i:s' );
+		$kind     = ( $input['kind'] ?? '' ) === 'relay' ? 'relay' : 'chat';
 		$id       = ChatConversations::insert( [
+			'kind'            => $kind,
 			'user_id'         => $customer_id,
 			'account_id'      => $account_id,
 			'site_id'         => $site_id,
@@ -512,7 +578,7 @@ class Chat {
 		] );
 		$message = self::attach( $id, $message, $files );
 		self::emit( 'conversation.created', self::present_conversation( ChatConversations::get( $id ), false ), $message );
-		ChatNotify::schedule( $id, ChatRelay::last_customer_delivery() );
+		ChatNotify::schedule( $id, ChatRelay::last_customer_delivery(), $kind === 'relay' ? 0 : null );
 		return [ 'conversation' => self::present_conversation( ChatConversations::get( $id ), true ), 'messages' => [ $message ] ];
 	}
 
@@ -595,10 +661,35 @@ class Chat {
 		if ( $operator ) {
 			self::clear_draft( (int) $conversation->chat_conversation_id, $kind );
 		}
+		$relay = $conversation->kind === 'relay';
+		if ( $relay && $kind === 'comment' ) {
+			$set = [];
+			// A reply answers; one sent with working=1 keeps it in progress.
+			if ( $operator && ! empty( $input['working'] ) && $input['working'] !== '0' && $input['working'] !== 'false' ) {
+				$set['working_at'] = gmdate( 'Y-m-d H:i:s' );
+			}
+			// An @site in the first link-less comment ties the request to it.
+			if ( ! $operator && empty( $conversation->site_id ) ) {
+				$mentioned = self::mentioned_site( (int) $user_id, $body );
+				if ( $mentioned ) {
+					$set['site_id'] = $mentioned;
+				}
+			}
+			if ( $set ) {
+				ChatConversations::update( $set, [ 'chat_conversation_id' => (int) $conversation->chat_conversation_id ] );
+			}
+		}
 		$updated = self::present_conversation( ChatConversations::get( $conversation->chat_conversation_id ), false ); // customer-safe: the relay sends it to both sides
 		self::emit( 'message.created', $updated, $message );
-		if ( $operator && $kind === 'comment' ) {
-			ChatNotify::schedule( (int) $conversation->chat_conversation_id, ChatRelay::last_customer_delivery() );
+		$email = ! isset( $input['email'] ) || ! in_array( (string) $input['email'], [ '0', 'false' ], true );
+		if ( $operator && $kind === 'comment' && $email ) {
+			// Relay replies go out by email right away: nobody waits on screen.
+			ChatNotify::schedule( (int) $conversation->chat_conversation_id, ChatRelay::last_customer_delivery(), $relay ? 0 : null );
+		} elseif ( ! $operator && $relay ) {
+			Mailer::send_relay_staff_notice( ChatConversations::get( $conversation->chat_conversation_id ), $message, false );
+			if ( (int) $conversation->user_id !== (int) $user_id ) {
+				ChatNotify::member_seen( (int) $conversation->chat_conversation_id, (int) $user_id, (int) $message['id'] );
+			}
 		} elseif ( ! $operator ) {
 			ChatPush::customer_message( $updated, $message );
 			if ( (int) $conversation->user_id !== (int) $user_id ) {
@@ -637,12 +728,12 @@ class Chat {
 		if ( $kind === 'comment' && $m['author_kind'] === 'customer' ) {
 			$wpdb->query( $wpdb->prepare(
 				"UPDATE $c SET last_customer_at = %s, last_message_at = %s, waiting_since = COALESCE(waiting_since, %s),
-				status = 'open', snoozed_until = NULL, notify_after = NULL, updated_at = %s WHERE chat_conversation_id = %d",
+				status = 'open', snoozed_until = NULL, notify_after = NULL, working_at = NULL, updated_at = %s WHERE chat_conversation_id = %d",
 				$now, $now, $now, $now, $conversation_id
 			) );
 		} elseif ( $kind === 'comment' && $m['author_kind'] === 'operator' ) {
 			$wpdb->query( $wpdb->prepare(
-				"UPDATE $c SET last_operator_at = %s, last_message_at = %s, waiting_since = NULL, updated_at = %s WHERE chat_conversation_id = %d",
+				"UPDATE $c SET last_operator_at = %s, last_message_at = %s, waiting_since = NULL, working_at = NULL, updated_at = %s WHERE chat_conversation_id = %d",
 				$now, $now, $now, $conversation_id
 			) );
 		} else {
@@ -664,14 +755,21 @@ class Chat {
 			return self::not_found();
 		}
 		$operator = self::is_operator( $user_id );
+		$relay    = $conversation->kind === 'relay';
 		$allowed  = [ 'status', 'snoozed_until', 'site_id', 'account_id', 'assignee_user_id', 'subject' ];
+		if ( $relay ) {
+			array_push( $allowed, 'pinned', 'working' );
+		}
 		$patch    = array_intersect_key( (array) $patch, array_flip( $allowed ) );
 		if ( ! $operator ) {
-			$status_ok = isset( $patch['status'] ) && in_array( $patch['status'], [ 'open', 'closed' ], true );
-			if ( ! $status_ok || count( $patch ) !== 1 ) {
+			// Customers resolve or reopen, and pin their relay requests.
+			$status_ok = ! isset( $patch['status'] ) || in_array( $patch['status'], [ 'open', 'closed' ], true );
+			$extra     = array_diff( array_keys( $patch ), [ 'status', 'pinned' ] );
+			if ( ! $patch || ! $status_ok || $extra ) {
 				return new \WP_Error( 'operators_only', 'You can resolve or reopen a conversation; operators handle the rest.', [ 'status' => 403 ] );
 			}
 		}
+		$truthy = fn( $v ) => ! empty( $v ) && $v !== 'false' && $v !== '0';
 
 		$user   = get_userdata( $user_id );
 		$name   = $user ? $user->display_name : 'Someone';
@@ -690,6 +788,7 @@ class Chat {
 					$set['status']        = 'closed';
 					$set['snoozed_until'] = null;
 					$set['waiting_since'] = null;
+					$set['working_at']    = null;
 					$events[]             = [ "Closed by $name", 0 ];
 					break;
 				case 'snoozed':
@@ -704,6 +803,17 @@ class Chat {
 				default:
 					return new \WP_Error( 'invalid', 'status must be open, snoozed or closed.', [ 'status' => 400 ] );
 			}
+		}
+		if ( array_key_exists( 'pinned', $patch ) && (int) $truthy( $patch['pinned'] ) !== (int) $conversation->pinned ) {
+			$set['pinned'] = $truthy( $patch['pinned'] ) ? 1 : 0;
+			$events[]      = [ ( $set['pinned'] ? 'Pinned' : 'Unpinned' ) . " by $name", 0 ];
+		}
+		if ( array_key_exists( 'working', $patch ) && $truthy( $patch['working'] ) !== ! empty( $conversation->working_at ) ) {
+			if ( $truthy( $patch['working'] ) && ( $set['status'] ?? $conversation->status ) === 'closed' ) {
+				$set['status'] = 'open';
+			}
+			$set['working_at'] = $truthy( $patch['working'] ) ? $now : null;
+			$events[]          = [ $set['working_at'] ? "$name is working on it" : "$name stopped working on it", 0 ];
 		}
 		if ( array_key_exists( 'site_id', $patch ) ) {
 			$set['site_id'] = max( 0, (int) $patch['site_id'] );
@@ -1114,9 +1224,18 @@ class Chat {
 			'last_operator_at' => self::ts( $row->last_operator_at ),
 			'last_message_at'  => self::ts( $row->last_message_at ),
 			'source'           => $row->source,
+			'kind'             => (string) ( $row->kind ?? 'chat' ),
 			'created_at'       => self::ts( $row->created_at ),
 			'updated_at'       => self::ts( $row->updated_at ),
 		];
+		if ( $out['kind'] === 'relay' ) {
+			$out['pinned']      = ! empty( $row->pinned );
+			$out['working_at']  = self::ts( $row->working_at ?? null );
+			$out['relay_state'] = $row->status === 'closed' ? 'closed'
+				: ( ! empty( $row->working_at ) ? 'working' : ( ! empty( $row->waiting_since ) ? 'open' : 'answered' ) );
+			$site               = ! empty( $row->site_id ) ? Sites::get( (int) $row->site_id ) : null;
+			$out['site_name']   = $site ? (string) $site->name : '';
+		}
 		if ( isset( $row->preview ) ) {
 			$out['preview'] = (string) $row->preview;
 		}
@@ -1197,7 +1316,7 @@ class Chat {
 		$in    = implode( ',', array_map( 'intval', $ids ) );
 		$convs = [];
 		$table = $wpdb->base_prefix . 'captaincore_chat_conversations';
-		foreach ( $wpdb->get_results( "SELECT user_id, chat_conversation_id AS id, status FROM {$table} WHERE user_id IN ({$in}) AND status IN ('open','snoozed') ORDER BY last_message_at DESC" ) as $c ) {
+		foreach ( $wpdb->get_results( "SELECT user_id, chat_conversation_id AS id, status FROM {$table} WHERE user_id IN ({$in}) AND kind = 'chat' AND status IN ('open','snoozed') ORDER BY last_message_at DESC" ) as $c ) {
 			$convs[ (int) $c->user_id ] = $convs[ (int) $c->user_id ] ?? [ 'id' => (int) $c->id, 'status' => $c->status ];
 		}
 		$out = [];
@@ -2151,7 +2270,7 @@ class Chat {
 		$m    = $wpdb->base_prefix . 'captaincore_chat_messages';
 		$now  = time();
 		$rows = $wpdb->get_results( $wpdb->prepare(
-			"SELECT c.* FROM $c c WHERE c.status = 'open' AND c.waiting_since IS NOT NULL AND c.waiting_since <= %s AND c.waiting_since >= %s
+			"SELECT c.* FROM $c c WHERE c.kind = 'chat' AND c.status = 'open' AND c.waiting_since IS NOT NULL AND c.waiting_since <= %s AND c.waiting_since >= %s
 			AND NOT EXISTS (SELECT 1 FROM $m b WHERE b.chat_conversation_id = c.chat_conversation_id AND b.via = 'bot' AND b.chat_message_id > COALESCE(
 				(SELECT MAX(x.chat_message_id) FROM $m x WHERE x.chat_conversation_id = c.chat_conversation_id AND x.kind = 'comment' AND x.author_kind = 'customer'), 0))
 			AND (SELECT y.external_id FROM $m y WHERE y.chat_conversation_id = c.chat_conversation_id AND y.kind = 'comment' AND y.author_kind = 'customer'
@@ -2241,7 +2360,7 @@ class Chat {
 			(SELECT CONCAT(la.author_kind, ':', IF(la.body = '', IF(la.log_refs <> '', '📋 Shared a log', '📎 Sent a file'), SUBSTRING(la.body, 1, 200))) FROM $m la
 				WHERE la.chat_conversation_id = c.chat_conversation_id AND la.kind = 'comment' ORDER BY la.chat_message_id DESC LIMIT 1) last_comment
 			FROM $c c LEFT JOIN $t t ON t.chat_conversation_id = c.chat_conversation_id LEFT JOIN $d d ON d.chat_conversation_id = c.chat_conversation_id
-			WHERE c.status = 'open' ORDER BY c.last_message_at DESC, c.chat_conversation_id DESC LIMIT 3000" );
+			WHERE c.kind = 'chat' AND c.status = 'open' ORDER BY c.last_message_at DESC, c.chat_conversation_id DESC LIMIT 3000" );
 		return [
 			'groups'        => self::TRIAGE,
 			'conversations' => array_map( function ( $row ) {
@@ -2270,7 +2389,7 @@ class Chat {
 		$rows = $wpdb->get_results( $wpdb->prepare(
 			"SELECT * FROM (SELECT c.*, t.based_on_message_id t_based, t.category t_category,
 				(SELECT MAX(lc.chat_message_id) FROM $m lc WHERE lc.chat_conversation_id = c.chat_conversation_id AND lc.kind = 'comment') last_comment_id
-				FROM $c c LEFT JOIN $t t ON t.chat_conversation_id = c.chat_conversation_id WHERE c.status = 'open') x
+				FROM $c c LEFT JOIN $t t ON t.chat_conversation_id = c.chat_conversation_id WHERE c.kind = 'chat' AND c.status = 'open') x
 			WHERE (x.t_category IS NULL OR x.last_comment_id > x.t_based)
 			AND NOT (x.waiting_since IS NULL AND x.last_operator_at IS NOT NULL AND x.last_operator_at > %s)
 			ORDER BY x.last_message_at DESC, x.chat_conversation_id DESC LIMIT %d",
@@ -2279,7 +2398,7 @@ class Chat {
 		$left = (int) $wpdb->get_var( $wpdb->prepare(
 			"SELECT COUNT(*) FROM (SELECT c.waiting_since, c.last_operator_at, t.based_on_message_id t_based, t.category t_category,
 				(SELECT MAX(lc.chat_message_id) FROM $m lc WHERE lc.chat_conversation_id = c.chat_conversation_id AND lc.kind = 'comment') last_comment_id
-				FROM $c c LEFT JOIN $t t ON t.chat_conversation_id = c.chat_conversation_id WHERE c.status = 'open') x
+				FROM $c c LEFT JOIN $t t ON t.chat_conversation_id = c.chat_conversation_id WHERE c.kind = 'chat' AND c.status = 'open') x
 			WHERE (x.t_category IS NULL OR x.last_comment_id > x.t_based)
 			AND NOT (x.waiting_since IS NULL AND x.last_operator_at IS NOT NULL AND x.last_operator_at > %s)",
 			gmdate( 'Y-m-d H:i:s', time() - max( 0, (int) $quiet ) )
@@ -2446,6 +2565,29 @@ class Chat {
 	// ── text hygiene ────────────────────────────────────────────────────
 
 	/** Strip control characters and bidi overrides, keep newlines and tabs. */
+	/**
+	 * The first "@example.com" in $body that names a site $user_id can reach
+	 * (a site's name is its domain), or 0. Customers only: an operator's
+	 * reach is every site.
+	 */
+	public static function mentioned_site( $user_id, $body ) {
+		if ( ! preg_match_all( '/(?:^|[\s(])@((?:[a-z0-9-]+\.)+[a-z]{2,})/i', (string) $body, $m ) ) {
+			return 0;
+		}
+		if ( self::is_operator( $user_id ) || get_current_user_id() !== (int) $user_id ) {
+			return 0;
+		}
+		$reach = new Sites();
+		foreach ( array_unique( array_map( 'strtolower', $m[1] ) ) as $name ) {
+			foreach ( Sites::where( [ 'name' => $name ] ) as $site ) {
+				if ( $reach->verify( (int) $site->site_id ) ) {
+					return (int) $site->site_id;
+				}
+			}
+		}
+		return 0;
+	}
+
 	public static function strip_controls( $text ) {
 		$text = str_replace( "\r\n", "\n", (string) $text );
 		return (string) preg_replace( '/[\x{0000}-\x{0008}\x{000B}-\x{001F}\x{007F}-\x{009F}\x{2028}\x{2029}\x{202A}-\x{202E}\x{2066}-\x{2069}]/u', '', $text );

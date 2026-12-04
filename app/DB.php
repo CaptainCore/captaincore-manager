@@ -10,7 +10,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 class DB {
 
     /** Schema level this build expects. Bump when a migration is added. */
-    const REQUIRED_VERSION = 86;
+    const REQUIRED_VERSION = 87;
 
     private static function _table() {
         global $wpdb;
@@ -1259,6 +1259,7 @@ class DB {
             reviewed_message_id bigint(20) UNSIGNED DEFAULT 0,
             reviewed_at datetime DEFAULT NULL,
             hidden_message_id bigint(20) UNSIGNED DEFAULT 0,
+            chat_conversation_id bigint(20) UNSIGNED DEFAULT 0,
             launched_at datetime DEFAULT NULL,
             last_message_at datetime DEFAULT NULL,
             created_at datetime NOT NULL,
@@ -1266,7 +1267,8 @@ class DB {
         PRIMARY KEY  (ai_relay_project_id),
         KEY account_id (account_id),
         KEY user_id (user_id),
-        KEY status (status)
+        KEY status (status),
+        KEY chat_conversation_id (chat_conversation_id)
         ) $charset_collate;";
 
         dbDelta($sql);
@@ -1534,6 +1536,10 @@ class DB {
         // (ChatNotify); notified_message_id is the last reply already sent.
         // v79: source_url is the page the conversation started on (Intercom
         // records it; http/https only), shown to operators.
+        // v87: kind 'relay' is an AI Relay conversation (a request to build or
+        // change something, answered within a day) and stays out of the Chat
+        // inbox. pinned (relay) keeps it in the customer's Active list after a
+        // close. working_at (relay) is when staff marked it in progress.
         $sql = "CREATE TABLE `{$wpdb->base_prefix}captaincore_chat_conversations` (
             chat_conversation_id bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT,
             user_id bigint(20) UNSIGNED NOT NULL DEFAULT 0,
@@ -1554,9 +1560,13 @@ class DB {
             notify_after datetime DEFAULT NULL,
             notified_message_id bigint(20) UNSIGNED NOT NULL DEFAULT 0,
             source_url varchar(500) NOT NULL DEFAULT '',
+            kind varchar(10) NOT NULL DEFAULT 'chat',
+            pinned tinyint(1) UNSIGNED NOT NULL DEFAULT 0,
+            working_at datetime DEFAULT NULL,
             created_at datetime NOT NULL,
             updated_at datetime NOT NULL,
         PRIMARY KEY  (chat_conversation_id),
+        KEY kind (kind,status,last_message_at),
         KEY notify_after (notify_after),
         KEY user_id (user_id,last_message_at),
         KEY account_id (account_id),

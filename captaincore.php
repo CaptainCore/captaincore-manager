@@ -3038,10 +3038,13 @@ function captaincore_chat_conversations_func( WP_REST_Request $request ) {
 		'before'   => (int) $request->get_param( 'before' ),
 		'limit'    => (int) $request->get_param( 'limit' ),
 		'drafts'   => (bool) $request->get_param( 'drafts' ),
+		'kind'     => (string) $request->get_param( 'kind' ),
 	] ) ];
 	if ( CaptainCore\Chat::is_operator( $user_id ) ) {
 		$out['counts'] = CaptainCore\Chat::counts();
 	}
+	// AI Relay's queue counts ride along on every list, for its nav badge.
+	$out['relay_counts'] = CaptainCore\Chat::relay_counts( $user_id );
 	return $out;
 }
 
