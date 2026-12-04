@@ -1447,6 +1447,8 @@ Object.assign(Component.prototype, {
         }
         const max = e.target.closest && e.target.closest('[data-vid-max]');
         if (max) { e.preventDefault(); this.chatMediaOpen(el, max.closest('.ccc-vid')); return; }
+        const site = e.target.closest && e.target.closest('[data-site-open]');
+        if (site) { e.preventDefault(); this.openSite(site.dataset.siteOpen); return; }
         const a = e.target.closest && e.target.closest('a.ccc-img');
         if (!a || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
         e.preventDefault();
@@ -2140,13 +2142,29 @@ Object.assign(Component.prototype, {
   // Rendering highlights "@Full Name", and "@First" when that first name is
   // unique on the thread, outside code and links.
 
+  // AI Relay: "@" also offers sites (a pick types "@example.com "): the
+  // customer's own, or for operators the sites the thread's customer reaches.
+  chatMentionSites(q) {
+    const c = this._chat;
+    if (!c || c.kind !== 'relay') return [];
+    const conv = c.conv && c.conv.conversation;
+    const acc = this.chatBoot().operator ? (conv && c.access ? c.access[conv.customer_user_id] : null) : null;
+    const pool = this.chatBoot().operator ? ((acc && acc.sites) || []) : (this.FLEET || []);
+    const bare = v => String(v || '').toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/\/.*$/, '');
+    return pool.map(x => ({ site: true, id: x.id, name: bare(x.name) || bare(x.url), role: 'Site' }))
+      .filter(x => x.name && x.name.indexOf('.') > 0 && (!q || x.name.startsWith(q) || x.name.split(/[.-]/).some(w => w.startsWith(q))))
+      .slice(0, 6);
+  },
+
   chatMentionCheck(t, isOp) {
     const pos = t.selectionStart;
     if (pos == null || pos !== t.selectionEnd) { this.chatMentionClose(); return; }
     const m = t.value.slice(0, pos).match(/(^|[\s(])@([^\s@]{0,30})$/);
     if (!m) { this.chatMentionClose(); return; }
     const q = m[2].toLowerCase();
-    const list = this.chatThreadPeople().filter(p => !p.you && (!q || p.name.toLowerCase().startsWith(q) || p.name.toLowerCase().split(/\s+/).some(w => w.startsWith(q)))).slice(0, 6);
+    const sites = this.chatMentionSites(q);
+    const people = this.chatThreadPeople().filter(p => !p.you && (!q || p.name.toLowerCase().startsWith(q) || p.name.toLowerCase().split(/\s+/).some(w => w.startsWith(q))));
+    const list = sites.concat(people).slice(0, 8);
     if (!list.length) { this.chatMentionClose(); return; }
     const prev = this._mention;
     this._mention = { t, isOp, start: pos - m[2].length - 1, end: pos, list, idx: prev && prev.t === t ? Math.min(prev.idx, list.length - 1) : 0 };
@@ -2172,7 +2190,8 @@ Object.assign(Component.prototype, {
     }
     const esc = v => String(v == null ? '' : v).replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
     el.innerHTML = mn.list.map((p, i) => '<div class="ccc-mrow' + (i === mn.idx ? ' ccc-mrow-on' : '') + '" data-mi="' + i + '" role="option" aria-selected="' + (i === mn.idx) + '">' +
-      '<span class="ccc-av" style="width:24px;height:24px;font-size:10px;background:' + this.chatColor(p.name) + '">' + esc(this.chatInitials(p.name)) + this.chatAvImg(p.avatar) + '</span>' +
+      (p.site ? '<span class="ccc-av ccc-msite-ico" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a9 9 0 100 18 9 9 0 000-18zM3 12h18M12 3c2.7 2.7 2.7 15.3 0 18-2.7-2.7-2.7-15.3 0-18z"/></svg></span>'
+        : '<span class="ccc-av" style="width:24px;height:24px;font-size:10px;background:' + this.chatColor(p.name) + '">' + esc(this.chatInitials(p.name)) + this.chatAvImg(p.avatar) + '</span>') +
       '<span class="ccc-mname ccc-trunc">' + esc(p.name) + '</span><span class="ccc-mrole">' + esc(p.role) + '</span></div>').join('');
     el.querySelectorAll('img').forEach(img => img.addEventListener('error', () => { img.style.display = 'none'; }, { once: true }));
     const r = mn.t.getBoundingClientRect();
@@ -2188,6 +2207,9 @@ Object.assign(Component.prototype, {
     const t = mn.t;
     t.focus();
     t.setRangeText('@' + p.name + ' ', mn.start, mn.end, 'end');
+    // A new request with no site yet takes the first site mentioned.
+    const c = this._chat;
+    if (p.site && c && !c.id && c.newDraft && !c.newSite && !this.chatBoot().operator) c.newSite = p.id;
     this.chatMentionClose();
     this.chatBodyInput(t, mn.isOp);
   },
@@ -2214,8 +2236,30 @@ Object.assign(Component.prototype, {
     return true;
   },
 
+  // "@example.com" in an AI Relay message as a site chip; one the viewer can
+  // open (in FLEET) links to the site. Outside code and links.
+  chatSiteMentions(html) {
+    if (!html || html.indexOf('@') < 0 || !this._chat || this._chat.kind !== 'relay') return html;
+    const fleet = {};
+    (this.FLEET || []).forEach(x => { fleet[String(x.name || '').toLowerCase().replace(/^www\./, '')] = x.id; });
+    let skip = 0;
+    return html.split(/(<[^>]+>)/).map(seg => {
+      if (seg.charAt(0) === '<') {
+        if (/^<(code|pre|a)[\s>]/i.test(seg)) skip++;
+        else if (/^<\/(code|pre|a)>/i.test(seg)) skip = Math.max(0, skip - 1);
+        return seg;
+      }
+      if (skip) return seg;
+      return seg.replace(/(^|[\s(])@((?:[a-z0-9-]+\.)+[a-z]{2,})(?![\w.-]*[\w-])/gi, (all, pre, host) => {
+        const id = fleet[host.toLowerCase().replace(/^www\./, '')];
+        return pre + '<span class="ccc-mention ccc-msite"' + (id ? ' data-site-open="' + this.chatEsc(id) + '" role="link" tabindex="0" title="Open ' + this.chatEsc(host) + '"' : ' title="' + this.chatEsc(host) + '"') + '>@' + host + '</span>';
+      });
+    }).join('');
+  },
+
   // Highlight @mentions of people on the thread in rendered message HTML.
   chatMentions(html, people) {
+    html = this.chatSiteMentions(html);
     if (!html || html.indexOf('@') < 0 || !people || !people.length) return html;
     const esc = v => String(v).replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
     const firstOf = n => n.split(/\s+/)[0];
