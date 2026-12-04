@@ -265,10 +265,6 @@ class AiRelay {
 		if ( ! $staged && $notes === '' && $url === '' ) {
 			return new \WP_Error( 'empty', 'Add at least one file, a note, or the address of your current site.', [ 'status' => 400 ] );
 		}
-		if ( self::open_project( $user_id ) ) {
-			return new \WP_Error( 'open_project', 'You already have an AI Relay build in progress. Add anything new to it from your account.', [ 'status' => 400 ] );
-		}
-
 		// Billing address first: Stripe card saves require it (see
 		// captaincore_billing_address_missing). Only fields sent are changed.
 		if ( ! empty( $input['billing'] ) && is_array( $input['billing'] ) ) {
@@ -937,7 +933,8 @@ class AiRelay {
 	}
 
 	/**
-	 * The user's project that has not launched or been cancelled.
+	 * The user's newest project that has not launched or been cancelled.
+	 * Informational only: a customer may run several builds at once.
 	 */
 	public static function open_project( $user_id ) {
 		foreach ( self::projects_for_owner( $user_id ) as $project ) {
