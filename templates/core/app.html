@@ -406,6 +406,14 @@ input:not([style*="border:none"]):not([style*="border-style: none"]):focus,texta
 .ccc-drop span{font:400 var(--fs-12) var(--sans);color:var(--ink-dim)}
 .ccc-clip{flex:none;align-self:flex-end;width:32px;height:36px;margin-left:-8px;border:0;border-radius:8px;background:transparent;color:var(--ink-dim);display:grid;place-items:center;cursor:pointer}
 .ccc-clip:hover{color:var(--brand-ink);background:var(--panel-2)}
+.ccc-zone{margin-top:6px;min-height:200px;display:flex;flex-direction:column;justify-content:center;gap:12px;padding:18px;border:2px dashed var(--rule);border-radius:14px;background:color-mix(in srgb,var(--panel-2) 40%,var(--paper));cursor:pointer;transition:border-color .12s,background .12s}
+.ccc-zone:hover,.ccc-zone:focus-visible{border-color:var(--brand);background:color-mix(in srgb,var(--paper) 90%,var(--brand));outline:none}
+.ccc-zone-in{display:flex;flex-direction:column;align-items:center;gap:6px;text-align:center;color:var(--ink-dim)}
+.ccc-zone-in svg{color:var(--brand-ink);margin-bottom:4px}
+.ccc-zone-in b{font:600 var(--fs-15) var(--sans);color:var(--ink)}
+.ccc-zone-in span{font:400 var(--fs-125) var(--sans)}
+.ccc-zone-files{margin:0}
+.ccc-zone-more{font:500 var(--fs-125) var(--sans);color:var(--brand-ink);text-align:center}
 .ccc-pending{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px}
 .ccc-pf{display:flex;align-items:center;gap:9px;max-width:240px;height:48px;padding:0 4px 0 6px;border:1px solid var(--rule);border-radius:10px;background:var(--paper)}
 .ccc-pf img{flex:none;width:36px;height:36px;object-fit:cover;border-radius:6px;background:var(--panel-2)}
@@ -5220,6 +5228,31 @@ button.ccc-edited:hover{color:var(--ink)}
                 </sc-if>
                   </div>
                 </sc-if>
+                <sc-if value="{{ chatComposeZone }}" hint-placeholder-val="{{ false }}">
+                  <div class="ccc-label" style="margin-top:18px">Photos and files <span style="text-transform:none;letter-spacing:0;font-weight:400">(optional)</span></div>
+                  <div class="ccc-zone" onClick="{{ chatAttachGo }}" onKeyDown="{{ chatZoneKey }}" role="button" tabindex="0" aria-label="Attach photos and files">
+                    <sc-if value="{{ chatZoneEmpty }}" hint-placeholder-val="{{ true }}">
+                      <div class="ccc-zone-in">
+                        <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4M7 9l5-5 5 5M5 20h14"></path></svg>
+                        <b>{{ chatZoneTitle }}</b>
+                        <span>{{ chatZoneSub }}</span>
+                      </div>
+                    </sc-if>
+                    <sc-if value="{{ chatHasFiles }}" hint-placeholder-val="{{ false }}">
+                      <div class="ccc-pending ccc-zone-files">
+                        <sc-for list="{{ chatPending }}" as="pf" hint-placeholder-count="2">
+                          <div class="ccc-pf">
+                            <sc-if value="{{ pf.isImg }}" hint-placeholder-val="{{ false }}"><img src="{{ pf.url }}" alt=""></sc-if>
+                            <sc-if value="{{ pf.notImg }}" hint-placeholder-val="{{ true }}"><span class="ccc-pf-ico">{{ pf.ico }}</span></sc-if>
+                            <div style="min-width:0"><div class="ccc-trunc ccc-pf-name">{{ pf.name }}</div><div class="ccc-pf-size">{{ pf.size }}</div></div>
+                            <button onClick="{{ pf.remove }}" title="Remove">✕</button>
+                          </div>
+                        </sc-for>
+                      </div>
+                      <div class="ccc-zone-more">+ Add more, or drop them here</div>
+                    </sc-if>
+                  </div>
+                </sc-if>
               </div>
             </sc-if>
             <sc-if value="{{ chatConvLoading }}" hint-placeholder-val="{{ false }}">
@@ -5279,7 +5312,7 @@ button.ccc-edited:hover{color:var(--ink)}
             <sc-if value="{{ supComposer }}" hint-placeholder-val="{{ false }}">
               <div class="ccc-composer">
                 <div class="ccc-composer-in">
-  <sc-if value="{{ chatHasFiles }}" hint-placeholder-val="{{ false }}">
+  <sc-if value="{{ chatFilesInBar }}" hint-placeholder-val="{{ false }}">
                     <div class="ccc-pending">
                       <sc-for list="{{ chatPending }}" as="pf" hint-placeholder-count="2">
                         <div class="ccc-pf">
@@ -5505,10 +5538,35 @@ button.ccc-edited:hover{color:var(--ink)}
               </sc-if>
               <div class="ccc-label" style="margin-top:18px">Subject <span style="text-transform:none;letter-spacing:0;font-weight:400">(optional, else the first line)</span></div>
               <div class="ccs-search"><input onInput="{{ onChatNewSubject }}" placeholder="What it’s about" maxlength="200" style="flex:1;min-width:0;border:none;background:transparent;color:var(--ink);font:400 var(--fs-125) var(--sans);outline:none"></div>
+              <sc-if value="{{ chatComposeZone }}" hint-placeholder-val="{{ false }}">
+                <div class="ccc-label" style="margin-top:18px">Photos and files <span style="text-transform:none;letter-spacing:0;font-weight:400">(optional)</span></div>
+                <div class="ccc-zone" onClick="{{ chatAttachGo }}" onKeyDown="{{ chatZoneKey }}" role="button" tabindex="0" aria-label="Attach photos and files">
+                  <sc-if value="{{ chatZoneEmpty }}" hint-placeholder-val="{{ true }}">
+                    <div class="ccc-zone-in">
+                      <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4M7 9l5-5 5 5M5 20h14"></path></svg>
+                      <b>{{ chatZoneTitle }}</b>
+                      <span>{{ chatZoneSub }}</span>
+                    </div>
+                  </sc-if>
+                  <sc-if value="{{ chatHasFiles }}" hint-placeholder-val="{{ false }}">
+                    <div class="ccc-pending ccc-zone-files">
+                      <sc-for list="{{ chatPending }}" as="pf" hint-placeholder-count="2">
+                        <div class="ccc-pf">
+                          <sc-if value="{{ pf.isImg }}" hint-placeholder-val="{{ false }}"><img src="{{ pf.url }}" alt=""></sc-if>
+                          <sc-if value="{{ pf.notImg }}" hint-placeholder-val="{{ true }}"><span class="ccc-pf-ico">{{ pf.ico }}</span></sc-if>
+                          <div style="min-width:0"><div class="ccc-trunc ccc-pf-name">{{ pf.name }}</div><div class="ccc-pf-size">{{ pf.size }}</div></div>
+                          <button onClick="{{ pf.remove }}" title="Remove">✕</button>
+                        </div>
+                      </sc-for>
+                    </div>
+                    <div class="ccc-zone-more">+ Add more, or drop them here</div>
+                  </sc-if>
+                </div>
+              </sc-if>
             </div>
             <div class="ccc-composer">
               <div class="ccc-composer-in">
-                <sc-if value="{{ chatHasFiles }}" hint-placeholder-val="{{ false }}">
+                <sc-if value="{{ chatFilesInBar }}" hint-placeholder-val="{{ false }}">
                   <div class="ccc-pending">
                     <sc-for list="{{ chatPending }}" as="pf" hint-placeholder-count="2">
                       <div class="ccc-pf">

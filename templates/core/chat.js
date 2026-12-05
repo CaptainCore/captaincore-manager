@@ -3003,9 +3003,17 @@ Object.assign(Component.prototype, {
       chatDragging: c.drag > 0 && this.chatCanAttach(),
       chatAttachGo: () => this.chatPickFiles(),
       chatHasFiles: c.files.length > 0,
+      // A new conversation or request gets a big drop zone under its fields, and
+      // the picked files show inside it rather than above the message box.
+      chatComposeZone: !!(c.newDraft && !c.id) && this.chatCanAttach(),
+      chatFilesInBar: c.files.length > 0 && !(c.newDraft && !c.id),
+      chatZoneEmpty: c.files.length === 0,
+      chatZoneTitle: relay ? 'Drop photos, PDFs and other files here' : 'Drop photos and files here',
+      chatZoneSub: 'or click to choose them. You can paste a screenshot too. Up to 10 files.',
+      chatZoneKey: e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); this.chatPickFiles(); } },
       chatPending: c.files.map(f => ({
         key: f.key, name: f.name, size: f.size < 1048576 ? Math.max(1, Math.round(f.size / 1024)) + ' KB' : (f.size / 1048576).toFixed(1) + ' MB',
-        isImg: f.isImg, notImg: !f.isImg, ico: /^video\//.test(f.file.type) ? '🎬' : '📄', url: f.url, remove: () => this.chatRemoveFile(f.key)
+        isImg: f.isImg, notImg: !f.isImg, ico: /^video\//.test(f.file.type) ? '🎬' : '📄', url: f.url, remove: e => { if (e && e.stopPropagation) e.stopPropagation(); this.chatRemoveFile(f.key); }
       })),
       chatUploading: !!s.chatSending && c.files.length > 0,
       chatUploadLabel: 'Uploading ' + (c.files.length === 1 ? '1 file' : c.files.length + ' files') + '…',
