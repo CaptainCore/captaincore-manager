@@ -1,5 +1,5 @@
 // CaptainCore v3 — CaptainCore Chat (mixin).
-// Operators get a full-screen inbox at /account/chat; customers with chat
+// Operators get the inbox at /account/chat (in the main area, beside the sidebar); customers with chat
 // enabled get a launcher + panel in the corner (in place of Intercom) and
 // their whole history as a page at /account/support.
 // Storage and every rule live in the Manager (app/Chat.php, REST under
@@ -2771,7 +2771,6 @@ Object.assign(Component.prototype, {
       chatHistory: [], chatHasHistory: false, chatNoHistory: false, supFilters: [], chatPending: [], chatDraftShow: false
     };
     if (!c) return off;
-    if (s.route !== 'chat' && s.route !== 'relay') this._chatPrevRoute = s.route;
     // AI Relay mode while its screen is open, Chat everywhere else. Read the
     // route again when the timer fires: openRelay() switches before it routes.
     const wantKind = s.route === 'relay' ? 'relay' : 'chat';
@@ -2914,7 +2913,6 @@ Object.assign(Component.prototype, {
 
     return {
       showChat: isOp && (s.route === 'chat' || (s.route === 'relay' && relay)),
-      chatExit: () => this.setState({ route: this._chatPrevRoute && this._chatPrevRoute !== 'chat' && this._chatPrevRoute !== 'relay' ? this._chatPrevRoute : 'home' }),
       chatTitle: relay ? 'AI Relay' : 'Chat', chatTabsShow: !relay, chatIsRelay: relay,
       chatSearchHint: relay ? 'Search requests, people and messages' : 'Search names, emails and messages',
       chatNewTitle: relay ? 'New AI Relay request for a customer' : 'New message to a customer',
