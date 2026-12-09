@@ -3078,11 +3078,19 @@ function captaincore_chat_draft_func( WP_REST_Request $request ) {
 }
 
 function captaincore_chat_draft_save_func( WP_REST_Request $request ) {
-	return CaptainCore\Chat::save_draft( get_current_user_id(), (int) $request['id'], (array) ( $request->get_json_params() ?: $request->get_body_params() ) );
+	return CaptainCore\Chat::save_draft( get_current_user_id(), (int) $request['id'], (array) ( $request->get_json_params() ?: $request->get_body_params() ), $request->get_file_params()['files'] ?? [] );
 }
 
 function captaincore_chat_draft_delete_func( WP_REST_Request $request ) {
 	return CaptainCore\Chat::discard_draft( get_current_user_id(), (int) $request['id'] );
+}
+
+function captaincore_chat_draft_attachments_add_func( WP_REST_Request $request ) {
+	return CaptainCore\Chat::add_draft_attachments( get_current_user_id(), (int) $request['id'], $request->get_file_params()['files'] ?? [] );
+}
+
+function captaincore_chat_draft_attachment_delete_func( WP_REST_Request $request ) {
+	return CaptainCore\Chat::remove_draft_attachment( get_current_user_id(), (int) $request['id'], (int) $request['attachment_id'] );
 }
 
 function captaincore_chat_update_func( WP_REST_Request $request ) {
@@ -13665,6 +13673,22 @@ function captaincore_register_rest_endpoints() {
 				'callback'            => 'captaincore_chat_draft_delete_func',
 				'permission_callback' => 'captaincore_permission_check',
 			],
+		]
+	);
+
+	register_rest_route(
+		'captaincore/v1', '/chat/conversations/(?P<id>[\d]+)/draft/attachments', [
+			'methods'             => 'POST',
+			'callback'            => 'captaincore_chat_draft_attachments_add_func',
+			'permission_callback' => 'captaincore_permission_check',
+		]
+	);
+
+	register_rest_route(
+		'captaincore/v1', '/chat/conversations/(?P<id>[\d]+)/draft/attachments/(?P<attachment_id>[\d]+)', [
+			'methods'             => 'DELETE',
+			'callback'            => 'captaincore_chat_draft_attachment_delete_func',
+			'permission_callback' => 'captaincore_permission_check',
 		]
 	);
 

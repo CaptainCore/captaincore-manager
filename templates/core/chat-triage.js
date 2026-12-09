@@ -160,8 +160,10 @@ Object.assign(Component.prototype, {
   cctSend(id, close) {
     const t = this.cctState();
     const x = this.cctItem(id);
+    const leg = t.legs[id];
     const body = String(t.edits[id] || '').trim();
-    if (!x || !body || t.busy) return;
+    const hasFiles = !!(leg && leg.draft && leg.draft.kind === 'comment' && (leg.draft.attachments || []).length);
+    if (!x || (!body && !hasFiles) || t.busy) return;
     const before = this.cctRows(t.group);
     t.busy = id;
     this.setState({});
@@ -237,6 +239,24 @@ Object.assign(Component.prototype, {
     const fromBottom = leg ? leg.scrollHeight - leg.scrollTop - leg.clientHeight : 0;
     el.style.height = 'auto'; el.style.height = Math.min(el.scrollHeight, 260) + 'px';
     if (leg && fromBottom < 40) leg.scrollTop = leg.scrollHeight;
+  },
+
+  cctRemoveDraftFile(id, attId) {
+    const t = this.cctState();
+    const leg = t.legs[id];
+    if (!leg || !leg.draft) return;
+    const prev = (leg.draft.attachments || []).slice();
+    leg.draft.attachments = prev.filter(a => a.id !== attId);
+    this.setState({});
+    this.api('/chat/conversations/' + id + '/draft/attachments/' + attId, { method: 'DELETE' }).then(r => {
+      if (!r || r.code) throw new Error((r && r.message) || 'Could not remove file');
+      leg.draft = r.draft || null;
+      this.setState({});
+    }).catch(e => {
+      if (leg.draft) leg.draft.attachments = prev;
+      this.setState({});
+      this.toast(e && e.message !== 'auth' ? e.message : 'Could not remove file', { kind: 'error' });
+    });
   },
 
   // Keep the reply box's text as the draft (it stays the agent's draft).
@@ -417,10 +437,26 @@ Object.assign(Component.prototype, {
     const pos = x ? rows.findIndex(y => y.id === x.id) : -1;
     const first = x ? String(x.customer_name || 'the customer').split(' ')[0] : '';
     const reply = x ? String(t.edits[x.id] || '') : '';
-    const hasText = !!reply.trim();
     const g = x ? this.cctGroupOf(x) : '';
     const tr = x && x.triage;
     const draft = leg && leg.draft && leg.draft.kind === 'comment' ? leg.draft : null;
+    const draftAtts = draft && draft.attachments ? draft.attachments : [];
+    const hasText = !!reply.trim() || draftAtts.length > 0;
+    const fmtSize = sz => sz < 1048576 ? Math.max(1, Math.round(sz / 1024)) + ' KB' : (sz / 1048576).toFixed(1) + ' MB';
+    const lbItems = draftAtts.filter(a => a.inline).map(a => ({ url: this.chatFileUrl(a), name: a.name }));
+    const cctFiles = draftAtts.map(a => {
+      const url = this.chatFileUrl(a);
+      return {
+        key: 'd' + a.id, name: a.name, size: fmtSize(a.size),
+        isImg: !!a.inline, notImg: !a.inline, ico: a.video ? '🎬' : '📄', url,
+        open: e => {
+          if (e && e.stopPropagation) e.stopPropagation();
+          if (a.inline) { const idx = lbItems.findIndex(z => z.url === url); this.chatLightbox(lbItems, idx >= 0 ? idx : 0); }
+          else window.open(url, '_blank', 'noopener');
+        },
+        remove: e => { if (e && e.stopPropagation) e.stopPropagation(); this.cctRemoveDraftFile(x.id, a.id); }
+      };
+    });
     const busy = !!(x && t.busy === x.id);
     const chip = (label, kind) => ({ label, bg: kind === 'wait' ? 'var(--brand-soft)' : kind === 'draft' ? 'color-mix(in srgb,var(--ok) 13%,transparent)' : kind === 'new' ? 'var(--warn-soft)' : 'var(--panel-2)',
       fg: kind === 'wait' ? 'var(--brand-ink)' : kind === 'draft' ? 'color-mix(in srgb,var(--ok) 70%,var(--ink))' : kind === 'new' ? 'color-mix(in srgb,var(--warn) 75%,var(--ink))' : 'var(--ink-dim)' });
@@ -485,6 +521,8 @@ Object.assign(Component.prototype, {
       cctDraftBy: draft ? 'Draft by ' + draft.by + ' · ' + this.cctWhen(draft.updated_at) : '',
       cctDraftWarn: !!(draft && leg && (leg.messages || []).some(m => m.kind === 'comment' && m.author_kind === 'customer' && m.id > draft.based_on_message_id)),
       cctHasDraft: !!draft,
+      cctHasFiles: cctFiles.length > 0,
+      cctDraftFiles: cctFiles,
       // The field has no value binding (a bound value is controlled, and
       // typing doesn't render), so the ref puts in this conversation's text
       // (its draft, or what was typed here) whenever the selection changes

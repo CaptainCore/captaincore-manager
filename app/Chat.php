@@ -377,6 +377,19 @@ class Chat {
 		}, $rows );
 	}
 
+	private static function present_attachment( $row ) {
+		return [
+			'id'     => (int) $row->chat_attachment_id,
+			'name'   => $row->name,
+			'mime'   => $row->mime,
+			'size'   => (int) $row->size,
+			'inline' => in_array( $row->mime, self::INLINE_TYPES, true ),
+			'video'  => in_array( $row->mime, self::VIDEO_TYPES, true ),
+			'thumb'  => in_array( $row->mime, self::VIDEO_TYPES, true ) && is_file( self::thumb_file( $row ) ),
+			'url'    => rest_url( 'captaincore/v1/chat/attachments/' . (int) $row->chat_attachment_id ),
+		];
+	}
+
 	public static function attachments_for( $message_ids ) {
 		global $wpdb;
 		if ( empty( $message_ids ) ) {
@@ -387,18 +400,20 @@ class Chat {
 		$rows = $wpdb->get_results( "SELECT * FROM $a WHERE chat_message_id IN ($in) ORDER BY chat_attachment_id ASC" );
 		$out  = [];
 		foreach ( $rows ?: [] as $row ) {
-			$out[ (int) $row->chat_message_id ][] = [
-				'id'     => (int) $row->chat_attachment_id,
-				'name'   => $row->name,
-				'mime'   => $row->mime,
-				'size'   => (int) $row->size,
-				'inline' => in_array( $row->mime, self::INLINE_TYPES, true ),
-				'video'  => in_array( $row->mime, self::VIDEO_TYPES, true ),
-				'thumb'  => in_array( $row->mime, self::VIDEO_TYPES, true ) && is_file( self::thumb_file( $row ) ),
-				'url'    => rest_url( 'captaincore/v1/chat/attachments/' . (int) $row->chat_attachment_id ),
-			];
+			$out[ (int) $row->chat_message_id ][] = self::present_attachment( $row );
 		}
 		return $out;
+	}
+
+	/** Files waiting on a conversation's draft (stored with chat_message_id = 0). */
+	public static function draft_attachments( $conversation_id ) {
+		global $wpdb;
+		$a    = $wpdb->base_prefix . 'captaincore_chat_attachments';
+		$rows = $wpdb->get_results( $wpdb->prepare(
+			"SELECT * FROM $a WHERE chat_conversation_id = %d AND chat_message_id = 0 ORDER BY chat_attachment_id ASC",
+			(int) $conversation_id
+		) );
+		return array_map( [ __CLASS__, 'present_attachment' ], $rows ?: [] );
 	}
 
 	public static function last_read( $user_id, $conversation_id ) {
@@ -612,11 +627,24 @@ class Chat {
 		if ( is_wp_error( $files ) ) {
 			return $files;
 		}
+		// Draft files ride along when an operator sends a message matching the draft's kind.
+		$draft_files = [];
+		if ( $operator ) {
+			global $wpdb;
+			$dt         = $wpdb->base_prefix . 'captaincore_chat_drafts';
+			$draft_kind = $wpdb->get_var( $wpdb->prepare( "SELECT kind FROM $dt WHERE chat_conversation_id = %d", (int) $conversation->chat_conversation_id ) );
+			if ( $draft_kind === $kind ) {
+				$draft_files = self::draft_attachments( (int) $conversation->chat_conversation_id );
+				if ( count( $draft_files ) + count( $files ) > self::MAX_FILES ) {
+					return new \WP_Error( 'too_many_files', 'Up to ' . self::MAX_FILES . ' files per message.', [ 'status' => 400 ] );
+				}
+			}
+		}
 		$refs = self::log_refs( $user_id, $conversation, $input['log_refs'] ?? '', $kind );
 		if ( is_wp_error( $refs ) ) {
 			return $refs;
 		}
-		$body = self::body_or_files( $input['body'] ?? '', $files ?: ( $refs !== '' ? [ 'log' ] : [] ) );
+		$body = self::body_or_files( $input['body'] ?? '', $files ?: ( $draft_files ?: ( $refs !== '' ? [ 'log' ] : [] ) ) );
 		if ( is_wp_error( $body ) ) {
 			return $body;
 		}
@@ -626,7 +654,7 @@ class Chat {
 		// A short one ("yes", "no") only within 10 seconds and with nothing
 		// else said in between, since two short answers in a row are normal.
 		// Answer with the first one so the client treats it as sent.
-		if ( ! $files && $refs === '' ) {
+		if ( ! $files && ! $draft_files && $refs === '' ) {
 			global $wpdb;
 			$m      = $wpdb->base_prefix . 'captaincore_chat_messages';
 			$short  = mb_strlen( trim( $body ) ) < 20;
@@ -657,6 +685,17 @@ class Chat {
 			'via'            => $agent !== '' ? 'bot' : '',
 			'log_refs'       => $refs,
 		] );
+		if ( $draft_files ) {
+			global $wpdb;
+			$wpdb->update(
+				$wpdb->base_prefix . 'captaincore_chat_attachments',
+				[ 'chat_message_id' => (int) $message['id'] ],
+				[ 'chat_conversation_id' => (int) $conversation->chat_conversation_id, 'chat_message_id' => 0 ],
+				[ '%d' ],
+				[ '%d', '%d' ]
+			);
+			$message['attachments'] = self::attachments_for( [ (int) $message['id'] ] )[ (int) $message['id'] ] ?? [];
+		}
 		$message = self::attach( (int) $conversation->chat_conversation_id, $message, $files );
 		if ( $operator ) {
 			self::clear_draft( (int) $conversation->chat_conversation_id, $kind );
@@ -1001,9 +1040,10 @@ class Chat {
 	 */
 	public static function send_attachment( $user_id, $attachment_id, $download = false ) {
 		$attachment = ChatAttachments::get( (int) $attachment_id );
-		$message    = $attachment ? ChatMessages::get( (int) $attachment->chat_message_id ) : null;
-		$visible    = $message && self::viewable( $user_id, (int) $attachment->chat_conversation_id )
-			&& ( ! (int) $message->internal || self::is_operator( $user_id ) );
+		$is_draft   = $attachment && (int) $attachment->chat_message_id === 0;
+		$message    = $attachment && ! $is_draft ? ChatMessages::get( (int) $attachment->chat_message_id ) : null;
+		$visible    = $attachment && self::viewable( $user_id, (int) $attachment->chat_conversation_id )
+			&& ( $is_draft ? self::is_operator( $user_id ) : ( $message && ( ! (int) $message->internal || self::is_operator( $user_id ) ) ) );
 		$path       = $visible ? self::base_dir() . '/' . ltrim( $attachment->storage_path, '/' ) : '';
 		if ( ! $visible || strpos( $attachment->storage_path, '..' ) !== false || ! is_file( $path ) ) {
 			return new \WP_Error( 'not_found', 'File not found.', [ 'status' => 404 ] );
@@ -1886,6 +1926,9 @@ class Chat {
 			return self::not_allowed();
 		}
 		$attachment   = ChatAttachments::get( (int) $attachment_id );
+		if ( $attachment && (int) $attachment->chat_message_id === 0 ) {
+			return self::remove_draft_attachment( $user_id, (int) $attachment->chat_conversation_id, (int) $attachment->chat_attachment_id );
+		}
 		$message      = $attachment ? ChatMessages::get( (int) $attachment->chat_message_id ) : null;
 		$conversation = $message ? ChatConversations::get( (int) $message->chat_conversation_id ) : null;
 		if ( ! $conversation ) {
@@ -2146,6 +2189,7 @@ class Chat {
 			'based_on_message_id' => (int) $row->based_on_message_id,
 			'log_refs'            => (string) $row->log_refs,
 			'logs'                => $row->log_refs !== '' ? ( self::logs_for( [ (object) [ 'chat_message_id' => 0, 'log_refs' => $row->log_refs ] ] )[0] ?? [] ) : [],
+			'attachments'         => self::draft_attachments( (int) $row->chat_conversation_id ),
 			'created_at'          => self::ts( $row->created_at ),
 			'updated_at'          => self::ts( $row->updated_at ),
 		];
@@ -2158,10 +2202,16 @@ class Chat {
 	 * name unless keep_author is false, so the strip still reads "Draft by
 	 * Claude" while they polish it. Operators get draft.updated live.
 	 *
+	 * Multipart POST may also carry files[] (stored on the draft until sent,
+	 * appended unless replace_files is truthy). JSON saves keep existing
+	 * draft files untouched.
+	 *
 	 * @param array $input body, kind (comment|note), agent, keep_author,
-	 *                     log_refs ("<log>:<site>,…"; left out keeps the draft's)
+	 *                     log_refs ("<log>:<site>,…"; left out keeps the draft's),
+	 *                     replace_files (truthy replaces existing draft files)
+	 * @param array $files uploads (Chat::uploads)
 	 */
-	public static function save_draft( $user_id, $conversation_id, $input ) {
+	public static function save_draft( $user_id, $conversation_id, $input, $files = [] ) {
 		global $wpdb;
 		$conversation = self::viewable( $user_id, $conversation_id );
 		if ( ! $conversation || ! self::is_operator( $user_id ) ) {
@@ -2179,12 +2229,22 @@ class Chat {
 		if ( $agent !== '' && ! isset( self::AGENTS[ $agent ] ) ) {
 			return new \WP_Error( 'bad_agent', 'Unknown agent.', [ 'status' => 400 ] );
 		}
+		$files = self::uploads( $files );
+		if ( is_wp_error( $files ) ) {
+			return $files;
+		}
+		$replace_files = ! empty( $input['replace_files'] ) && ! in_array( (string) $input['replace_files'], [ '0', 'false' ], true );
+		$existing_files = $replace_files ? [] : self::draft_attachments( $cid );
+		if ( count( $existing_files ) + count( $files ) > self::MAX_FILES ) {
+			return new \WP_Error( 'too_many_files', 'Up to ' . self::MAX_FILES . ' files per draft.', [ 'status' => 400 ] );
+		}
 		$now  = gmdate( 'Y-m-d H:i:s' );
 		$refs = self::log_refs( $user_id, $conversation, array_key_exists( 'log_refs', $input ) ? $input['log_refs'] : ( $old ? $old->log_refs : '' ), $kind );
 		if ( is_wp_error( $refs ) ) {
 			return $refs;
 		}
-		$body = self::body_or_files( $input['body'] ?? '', $refs !== '' ? [ 'log' ] : [] );
+		$has_extras = $files ?: ( $existing_files ?: ( $refs !== '' ? [ 'log' ] : [] ) );
+		$body       = self::body_or_files( $input['body'] ?? '', $has_extras );
 		if ( is_wp_error( $body ) ) {
 			return $body;
 		}
@@ -2195,7 +2255,7 @@ class Chat {
 		// landing after post_message cleared the draft would bring it back.
 		// The operator's own latest message with this very text, sent in the
 		// last 10 minutes, means it was already sent.
-		if ( $agent === '' ) {
+		if ( $agent === '' && ! $files && ! $existing_files ) {
 			$last = $wpdb->get_row( $wpdb->prepare(
 				"SELECT body, created_at FROM $m WHERE chat_conversation_id = %d AND author_user_id = %d AND kind IN ('comment', 'note') ORDER BY chat_message_id DESC LIMIT 1",
 				$cid, (int) $user_id ) );
@@ -2218,6 +2278,125 @@ class Chat {
 		if ( $wpdb->last_error ) {
 			return new \WP_Error( 'save_failed', 'Could not save the draft.', [ 'status' => 500 ] );
 		}
+		if ( $replace_files ) {
+			self::clear_draft_attachments( $cid );
+		}
+		if ( $files ) {
+			self::store_draft_files( $cid, $files );
+		}
+		$draft = self::draft( $cid );
+		self::emit_draft( $cid, $draft );
+		return [ 'draft' => $draft ];
+	}
+
+	/** Store uploaded files on a conversation's draft, skipping exact sha256+name duplicates. */
+	private static function store_draft_files( $conversation_id, $files ) {
+		global $wpdb;
+		$a    = $wpdb->base_prefix . 'captaincore_chat_attachments';
+		$have = $wpdb->get_results( $wpdb->prepare(
+			"SELECT name, sha256 FROM $a WHERE chat_conversation_id = %d AND chat_message_id = 0",
+			(int) $conversation_id
+		) ) ?: [];
+		$seen = [];
+		foreach ( $have as $h ) {
+			$seen[ $h->sha256 . "\0" . $h->name ] = true;
+		}
+		foreach ( $files as $f ) {
+			$sha  = hash_file( 'sha256', (string) $f['tmp_name'] );
+			$name = sanitize_file_name( (string) ( $f['name'] ?? '' ) ) ?: 'file';
+			$key  = $sha . "\0" . mb_substr( $name, 0, 255 );
+			if ( $sha && isset( $seen[ $key ] ) ) {
+				continue;
+			}
+			if ( ChatNotify::store_file( (int) $conversation_id, 0, $f ) && $sha ) {
+				$seen[ $key ] = true;
+			}
+		}
+	}
+
+	/** Delete all draft-only attachments (chat_message_id = 0) for a conversation. */
+	private static function clear_draft_attachments( $conversation_id ) {
+		global $wpdb;
+		$a    = $wpdb->base_prefix . 'captaincore_chat_attachments';
+		$rows = $wpdb->get_results( $wpdb->prepare(
+			"SELECT * FROM $a WHERE chat_conversation_id = %d AND chat_message_id = 0",
+			(int) $conversation_id
+		) ) ?: [];
+		if ( ! $rows ) {
+			return;
+		}
+		self::remove_files( $rows );
+		$wpdb->delete( $a, [ 'chat_conversation_id' => (int) $conversation_id, 'chat_message_id' => 0 ], [ '%d', '%d' ] );
+	}
+
+	/** Add files onto a conversation's draft (creating an empty draft if none exists). */
+	public static function add_draft_attachments( $user_id, $conversation_id, $files ) {
+		global $wpdb;
+		$conversation = self::viewable( $user_id, $conversation_id );
+		if ( ! $conversation || ! self::is_operator( $user_id ) ) {
+			return self::not_found();
+		}
+		$files = self::uploads( $files );
+		if ( is_wp_error( $files ) ) {
+			return $files;
+		}
+		if ( ! $files ) {
+			return new \WP_Error( 'no_files', 'No files were uploaded.', [ 'status' => 400 ] );
+		}
+		$cid      = (int) $conversation->chat_conversation_id;
+		$existing = self::draft_attachments( $cid );
+		if ( count( $existing ) + count( $files ) > self::MAX_FILES ) {
+			return new \WP_Error( 'too_many_files', 'Up to ' . self::MAX_FILES . ' files per draft.', [ 'status' => 400 ] );
+		}
+		$t   = $wpdb->base_prefix . 'captaincore_chat_drafts';
+		$m   = $wpdb->base_prefix . 'captaincore_chat_messages';
+		$old = $wpdb->get_row( $wpdb->prepare( "SELECT * FROM $t WHERE chat_conversation_id = %d", $cid ) );
+		$now = gmdate( 'Y-m-d H:i:s' );
+		if ( ! $old ) {
+			$wpdb->insert( $t, [
+				'chat_conversation_id' => $cid,
+				'kind'                 => 'comment',
+				'body'                 => '',
+				'user_id'              => (int) $user_id,
+				'agent'                => '',
+				'log_refs'             => '',
+				'based_on_message_id'  => (int) $wpdb->get_var( $wpdb->prepare( "SELECT MAX(chat_message_id) FROM $m WHERE chat_conversation_id = %d", $cid ) ),
+				'created_at'           => $now,
+				'updated_at'           => $now,
+			] );
+		} else {
+			$wpdb->update( $t, [ 'updated_at' => $now ], [ 'chat_conversation_id' => $cid ] );
+		}
+		self::store_draft_files( $cid, $files );
+		$draft = self::draft( $cid );
+		self::emit_draft( $cid, $draft );
+		return [ 'draft' => $draft ];
+	}
+
+	/** Remove a single file waiting on a conversation's draft. */
+	public static function remove_draft_attachment( $user_id, $conversation_id, $attachment_id ) {
+		global $wpdb;
+		$conversation = self::viewable( $user_id, $conversation_id );
+		if ( ! $conversation || ! self::is_operator( $user_id ) ) {
+			return self::not_found();
+		}
+		$cid        = (int) $conversation->chat_conversation_id;
+		$attachment = ChatAttachments::get( (int) $attachment_id );
+		if ( ! $attachment || (int) $attachment->chat_conversation_id !== $cid || (int) $attachment->chat_message_id !== 0 ) {
+			return new \WP_Error( 'not_found', 'File not found.', [ 'status' => 404 ] );
+		}
+		self::remove_files( [ $attachment ] );
+		ChatAttachments::delete( (int) $attachment->chat_attachment_id );
+		$t   = $wpdb->base_prefix . 'captaincore_chat_drafts';
+		$row = $wpdb->get_row( $wpdb->prepare( "SELECT * FROM $t WHERE chat_conversation_id = %d", $cid ) );
+		if ( $row ) {
+			$left = self::draft_attachments( $cid );
+			if ( ! $left && trim( (string) $row->body ) === '' && (string) $row->log_refs === '' ) {
+				$wpdb->delete( $t, [ 'chat_conversation_id' => $cid ] );
+			} else {
+				$wpdb->update( $t, [ 'updated_at' => gmdate( 'Y-m-d H:i:s' ) ], [ 'chat_conversation_id' => $cid ] );
+			}
+		}
 		$draft = self::draft( $cid );
 		self::emit_draft( $cid, $draft );
 		return [ 'draft' => $draft ];
@@ -2236,6 +2415,7 @@ class Chat {
 	/**
 	 * Remove the draft once it has been answered: any operator comment
 	 * clears it, a note clears only a note draft. $sent null always clears.
+	 * Any remaining draft-only attachments (chat_message_id = 0) are deleted too.
 	 */
 	public static function clear_draft( $conversation_id, $sent = null ) {
 		global $wpdb;
@@ -2245,6 +2425,7 @@ class Chat {
 			$where['kind'] = 'note';
 		}
 		if ( $wpdb->delete( $t, $where ) ) {
+			self::clear_draft_attachments( (int) $conversation_id );
 			self::emit_draft( (int) $conversation_id, null );
 		}
 	}

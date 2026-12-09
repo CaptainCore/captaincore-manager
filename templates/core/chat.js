@@ -262,7 +262,8 @@ Object.assign(Component.prototype, {
     const body = (s.chatBody || '').trim();
     if (!c) return;
     c.logs = c.logs || [];
-    if ((!body && !c.files.length && !c.logs.length) || s.chatSending) return;
+    const draftFiles = this.chatDraftFiles();
+    if ((!body && !c.files.length && !draftFiles.length && !c.logs.length) || s.chatSending) return;
     const note = cb.operator && s.chatMode === 'note';
     this.setState({ chatSending: true });
     const opNew = cb.operator && !c.id;
@@ -346,9 +347,10 @@ Object.assign(Component.prototype, {
     const maxFile = cb.maxFile || 10485760, maxFiles = cb.maxFiles || 10, maxPost = cb.maxPost || 0;
     const mb = n => (n / 1048576).toFixed(n < 10485760 ? 1 : 0).replace(/\.0$/, '') + ' MB';
     const skipped = [];
+    const draftCount = this.chatDraftFiles().length;
     let total = c.files.reduce((n, f) => n + f.size, 0);
     [...list].forEach(file => {
-      if (c.files.length >= maxFiles) { skipped.push(file.name + ' (' + maxFiles + ' files max)'); return; }
+      if (c.files.length + draftCount >= maxFiles) { skipped.push(file.name + ' (' + maxFiles + ' files max)'); return; }
       if (!file.size) { skipped.push(file.name + ' (empty)'); return; }
       if (file.size > maxFile) { skipped.push(file.name + ' (over ' + mb(maxFile) + ')'); return; }
       if (maxPost && total + file.size > maxPost - 65536) { skipped.push(file.name + ' (over ' + mb(maxPost) + ' in one message)'); return; }
@@ -1858,21 +1860,53 @@ Object.assign(Component.prototype, {
   // the draft text last put in (or saved from) the box, so a newer draft
   // only replaces text the operator hasn't changed.
 
+  chatDraftFiles() {
+    const c = this._chat;
+    const d = c && c.conv && c.conv.draft;
+    if (!d || !this.chatBoot().operator) return [];
+    const mode = this.state.chatMode === 'note' ? 'note' : 'comment';
+    return d.kind === mode ? (d.attachments || []) : [];
+  },
+
+  chatRemoveDraftFile(attId) {
+    const c = this._chat;
+    const d = c && c.conv && c.conv.draft;
+    if (!d || !c.conv) return;
+    const cid = c.conv.conversation.id;
+    const prev = (d.attachments || []).slice();
+    d.attachments = prev.filter(a => a.id !== attId);
+    this.setState({});
+    this.api('/chat/conversations/' + cid + '/draft/attachments/' + attId, { method: 'DELETE' }).then(r => {
+      if (!r || r.code) throw new Error((r && r.message) || 'Could not remove file');
+      if (c.conv && c.conv.conversation.id === cid) {
+        c.conv.draft = r.draft || null;
+        const lr = c.list.find(x => x.id === cid); if (lr) lr.draft = r.draft ? r.draft.kind : '';
+      }
+      this.setState({});
+    }).catch(e => {
+      if (c.conv && c.conv.conversation.id === cid && c.conv.draft) c.conv.draft.attachments = prev;
+      this.setState({});
+      this.toast(e && e.message && e.message !== 'auth' ? e.message : 'Could not remove file', { kind: 'error' });
+    });
+  },
+
   chatDraftSync(draft, prev) {
     const c = this._chat;
     if (!c || !c.conv) return;
     c.conv.draft = draft;
+    const attSig = d => (d && d.attachments ? d.attachments.map(a => a.id).join(',') : '');
+    const attChanged = attSig(draft) !== attSig(prev);
     // The same draft again (a refetch) or the echo of our own save: nothing new.
-    if (draft && ((prev && prev.body === draft.body && prev.updated_at === draft.updated_at) || draft.body === c.dftSeed)) return;
-    if (draft && draft.user_id === this.chatBoot().userId && !draft.agent && (c.dftMine || []).includes(draft.body) && (this.state.chatBody || '').trim()) return;
+    if (draft && !attChanged && ((prev && prev.body === draft.body && prev.updated_at === draft.updated_at) || draft.body === c.dftSeed)) return;
+    if (draft && !attChanged && draft.user_id === this.chatBoot().userId && !draft.agent && (c.dftMine || []).includes(draft.body) && (this.state.chatBody || '').trim()) return;
     const cur = this.state.chatBody || '';
     const untouched = !cur.trim() || cur === c.dftSeed;
     c.dftRemote = false;
-    if (draft && cur === draft.body) { c.dftSeed = cur; return; }
+    if (draft && cur === draft.body) { c.dftSeed = cur; if (attChanged) this.setState({}); return; }
     if (draft && untouched) this.chatDraftFill(draft);
-    else if (draft) c.dftRemote = true; // they've changed the text: offer, don't overwrite
+    else if (draft) { c.dftRemote = true; if (attChanged) this.setState({}); } // they've changed the text: offer, don't overwrite
     else if (c.dftSeed && cur === c.dftSeed) { c.dftSeed = ''; c.dftFill = ''; c.logs = []; this.setState({ chatBody: '' }); } // sent or discarded elsewhere
-    else c.dftSeed = '';
+    else { c.dftSeed = ''; if (attChanged) this.setState({}); }
   },
 
   chatDraftFill(draft) {
@@ -1896,7 +1930,7 @@ Object.assign(Component.prototype, {
     if (!c || !c.conv || c.dftRemote) return;
     const cb = this.chatBoot();
     const d = c.conv.draft;
-    const empty = !String(text).trim() && !(c.logs || []).length;
+    const empty = !String(text).trim() && !(c.logs || []).length && !this.chatDraftFiles().length;
     if (empty && !(d && d.user_id === cb.userId && !d.agent)) { if (c.dftPending && c.dftPending.id === c.conv.conversation.id) { clearTimeout(c.dftTimer); c.dftPending = null; } return; }
     c.dftPending = { id: c.conv.conversation.id, body: String(text), kind: this.state.chatMode === 'note' ? 'note' : 'comment', log_refs: (c.logs || []).map(l => l.id + ':' + l.site_id).join(','), drop: empty };
     clearTimeout(c.dftTimer);
@@ -2990,7 +3024,7 @@ Object.assign(Component.prototype, {
         else if (e.key === 'ArrowUp' && !e.target.value && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey && this.chatEditLast()) e.preventDefault();
       },
       chatSendGo: () => this.chatSend(),
-      chatSendOpacity: ((s.chatBody || '').trim() || c.files.length || (c.logs || []).length) && !s.chatSending ? 1 : 0.45,
+      chatSendOpacity: ((s.chatBody || '').trim() || c.files.length || this.chatDraftFiles().length || (c.logs || []).length) && !s.chatSending ? 1 : 0.45,
       chatCanLink: isOp && !!c.id,
       chatLogGo: e => this.chatLogPicker(e && e.currentTarget),
       chatEmojiGo: e => this.chatEmojiPicker(e && e.currentTarget),
@@ -3002,21 +3036,54 @@ Object.assign(Component.prototype, {
       chatDropRef: el => this.chatDropRef(el),
       chatDragging: c.drag > 0 && this.chatCanAttach(),
       chatAttachGo: () => this.chatPickFiles(),
-      chatHasFiles: c.files.length > 0,
-      // A new conversation or request gets a big drop zone under its fields, and
-      // the picked files show inside it rather than above the message box.
-      chatComposeZone: !!(c.newDraft && !c.id) && this.chatCanAttach(),
-      chatFilesInBar: c.files.length > 0 && !(c.newDraft && !c.id),
-      chatZoneEmpty: c.files.length === 0,
-      chatZoneTitle: relay ? 'Drop photos, PDFs and other files here' : 'Drop photos and files here',
-      chatZoneSub: 'or click to choose them. You can paste a screenshot too. Up to 10 files.',
-      chatZoneKey: e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); this.chatPickFiles(); } },
-      chatPending: c.files.map(f => ({
-        key: f.key, name: f.name, size: f.size < 1048576 ? Math.max(1, Math.round(f.size / 1024)) + ' KB' : (f.size / 1048576).toFixed(1) + ' MB',
-        isImg: f.isImg, notImg: !f.isImg, ico: /^video\//.test(f.file.type) ? '🎬' : '📄', url: f.url, remove: e => { if (e && e.stopPropagation) e.stopPropagation(); this.chatRemoveFile(f.key); }
-      })),
-      chatUploading: !!s.chatSending && c.files.length > 0,
-      chatUploadLabel: 'Uploading ' + (c.files.length === 1 ? '1 file' : c.files.length + ' files') + '…',
+      ...( (() => {
+        const fmtSize = sz => sz < 1048576 ? Math.max(1, Math.round(sz / 1024)) + ' KB' : (sz / 1048576).toFixed(1) + ' MB';
+        const dFiles = this.chatDraftFiles();
+        const totalFiles = dFiles.length + c.files.length;
+        const allPending = [
+          ...dFiles.map(a => {
+            const url = this.chatFileUrl(a);
+            return {
+              key: 'd' + a.id, name: a.name, size: fmtSize(a.size),
+              isImg: !!a.inline, notImg: !a.inline, ico: a.video ? '🎬' : '📄', url,
+              canOpen: true,
+              remove: e => { if (e && e.stopPropagation) e.stopPropagation(); this.chatRemoveDraftFile(a.id); }
+            };
+          }),
+          ...c.files.map(f => ({
+            key: f.key, name: f.name, size: fmtSize(f.size),
+            isImg: f.isImg, notImg: !f.isImg, ico: /^video\//.test(f.file.type) ? '🎬' : '📄', url: f.url,
+            canOpen: !!f.isImg,
+            remove: e => { if (e && e.stopPropagation) e.stopPropagation(); this.chatRemoveFile(f.key); }
+          }))
+        ];
+        const lbItems = allPending.filter(p => p.isImg).map(p => ({ url: p.url, name: p.name }));
+        allPending.forEach(p => {
+          p.open = e => {
+            if (e && e.stopPropagation) e.stopPropagation();
+            if (p.isImg) {
+              const idx = lbItems.findIndex(x => x.url === p.url);
+              this.chatLightbox(lbItems, idx >= 0 ? idx : 0);
+            } else if (p.url) {
+              window.open(p.url, '_blank', 'noopener');
+            }
+          };
+        });
+        return {
+          chatHasFiles: totalFiles > 0,
+          // A new conversation or request gets a big drop zone under its fields, and
+          // the picked files show inside it rather than above the message box.
+          chatComposeZone: !!(c.newDraft && !c.id) && this.chatCanAttach(),
+          chatFilesInBar: totalFiles > 0 && !(c.newDraft && !c.id),
+          chatZoneEmpty: totalFiles === 0,
+          chatZoneTitle: relay ? 'Drop photos, PDFs and other files here' : 'Drop photos and files here',
+          chatZoneSub: 'or click to choose them. You can paste a screenshot too. Up to 10 files.',
+          chatZoneKey: e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); this.chatPickFiles(); } },
+          chatPending: allPending,
+          chatUploading: !!s.chatSending && c.files.length > 0,
+          chatUploadLabel: 'Uploading ' + (c.files.length === 1 ? '1 file' : c.files.length + ' files') + '…',
+        };
+      })() ),
       chatBoxBg: note ? 'var(--ccc-note)' : 'var(--panel)', chatBoxRule: note ? 'var(--ccc-note-rule)' : 'var(--rule)',
       chatPlaceholder: note ? 'Write an internal note. Only staff can see it.' : isOp && !c.id ? 'Write your message…' : isOp ? 'Reply to ' + custFirst
         : relay && c.id && conv && conv.status === 'closed' ? 'Reply to reopen this request…' : relay && c.id ? 'Add details or ask for changes. Type @ to mention a site.'

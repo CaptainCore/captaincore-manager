@@ -5570,9 +5570,9 @@ button.ccc-edited:hover{color:var(--ink)}
                   <div class="ccc-pending">
                     <sc-for list="{{ chatPending }}" as="pf" hint-placeholder-count="2">
                       <div class="ccc-pf">
-                        <sc-if value="{{ pf.isImg }}" hint-placeholder-val="{{ false }}"><img src="{{ pf.url }}" alt=""></sc-if>
-                        <sc-if value="{{ pf.notImg }}" hint-placeholder-val="{{ true }}"><span class="ccc-pf-ico">{{ pf.ico }}</span></sc-if>
-                        <div style="min-width:0"><div class="ccc-trunc ccc-pf-name">{{ pf.name }}</div><div class="ccc-pf-size">{{ pf.size }}</div></div>
+                        <sc-if value="{{ pf.isImg }}" hint-placeholder-val="{{ false }}"><img src="{{ pf.url }}" alt="" onClick="{{ pf.open }}" style="cursor:pointer" title="Preview"></sc-if>
+                        <sc-if value="{{ pf.notImg }}" hint-placeholder-val="{{ true }}"><span class="ccc-pf-ico" onClick="{{ pf.open }}" style="cursor:pointer">{{ pf.ico }}</span></sc-if>
+                        <div style="min-width:0;cursor:pointer" onClick="{{ pf.open }}" title="{{ pf.name }}"><div class="ccc-trunc ccc-pf-name">{{ pf.name }}</div><div class="ccc-pf-size">{{ pf.size }}</div></div>
                         <button onClick="{{ pf.remove }}" title="Remove">✕</button>
                       </div>
                     </sc-for>
@@ -5661,9 +5661,9 @@ button.ccc-edited:hover{color:var(--ink)}
                   <div class="ccc-pending">
                     <sc-for list="{{ chatPending }}" as="pf" hint-placeholder-count="2">
                       <div class="ccc-pf">
-                        <sc-if value="{{ pf.isImg }}" hint-placeholder-val="{{ false }}"><img src="{{ pf.url }}" alt=""></sc-if>
-                        <sc-if value="{{ pf.notImg }}" hint-placeholder-val="{{ true }}"><span class="ccc-pf-ico">{{ pf.ico }}</span></sc-if>
-                        <div style="min-width:0"><div class="ccc-trunc ccc-pf-name">{{ pf.name }}</div><div class="ccc-pf-size">{{ pf.size }}</div></div>
+                        <sc-if value="{{ pf.isImg }}" hint-placeholder-val="{{ false }}"><img src="{{ pf.url }}" alt="" onClick="{{ pf.open }}" style="cursor:pointer" title="Preview"></sc-if>
+                        <sc-if value="{{ pf.notImg }}" hint-placeholder-val="{{ true }}"><span class="ccc-pf-ico" onClick="{{ pf.open }}" style="cursor:pointer">{{ pf.ico }}</span></sc-if>
+                        <div style="min-width:0;cursor:pointer" onClick="{{ pf.open }}" title="{{ pf.name }}"><div class="ccc-trunc ccc-pf-name">{{ pf.name }}</div><div class="ccc-pf-size">{{ pf.size }}</div></div>
                         <button onClick="{{ pf.remove }}" title="Remove">✕</button>
                       </div>
                     </sc-for>
@@ -5867,6 +5867,18 @@ button.ccc-edited:hover{color:var(--ink)}
               <div class="cct-act">
                 <sc-if value="{{ cctHasDraft }}" hint-placeholder-val="{{ false }}">
                   <div class="cct-draftby"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"></path></svg>{{ cctDraftBy }}<sc-if value="{{ cctDraftWarn }}" hint-placeholder-val="{{ false }}"><span class="ccc-dwarn">The customer wrote after this draft</span></sc-if></div>
+                </sc-if>
+                <sc-if value="{{ cctHasFiles }}" hint-placeholder-val="{{ false }}">
+                  <div class="ccc-pending" style="margin:6px 0">
+                    <sc-for list="{{ cctDraftFiles }}" as="pf" hint-placeholder-count="2">
+                      <div class="ccc-pf">
+                        <sc-if value="{{ pf.isImg }}" hint-placeholder-val="{{ false }}"><img src="{{ pf.url }}" alt="" onClick="{{ pf.open }}" style="cursor:pointer" title="Preview"></sc-if>
+                        <sc-if value="{{ pf.notImg }}" hint-placeholder-val="{{ true }}"><span class="ccc-pf-ico" onClick="{{ pf.open }}" style="cursor:pointer">{{ pf.ico }}</span></sc-if>
+                        <div style="min-width:0;cursor:pointer" onClick="{{ pf.open }}" title="{{ pf.name }}"><div class="ccc-trunc ccc-pf-name">{{ pf.name }}</div><div class="ccc-pf-size">{{ pf.size }}</div></div>
+                        <button onClick="{{ pf.remove }}" title="Remove">✕</button>
+                      </div>
+                    </sc-for>
+                  </div>
                 </sc-if>
                 <textarea class="cct-reply" ref="{{ cctReplyRef }}" rows="2" onInput="{{ onCctReply }}" placeholder="{{ cctReplyPh }}"></textarea>
                 <div class="cct-btns">
