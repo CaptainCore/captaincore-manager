@@ -2,14 +2,17 @@
 // this.toast(text, {kind}) → id; kind: 'loading' | 'success' | 'error' | 'info'.
 // 'loading' toasts persist (spinner) until updateToast/dismissToast; others
 // auto-dismiss. this.updateToast(id, text, {kind}) flips a loading toast to a
-// result. Rendered by toastVals() into a fixed stack (see app.html).
+// result. opts.action = { label, go } adds a button (an Undo, say) that runs
+// go() and dismisses the toast. Rendered by toastVals() into a fixed stack
+// (see app.html).
 
 Object.assign(Component.prototype, {
 
   toast(text, opts = {}) {
     const id = 't' + Date.now() + Math.floor(Math.random() * 10000);
     const kind = opts.kind || 'info';
-    this.setState(st => ({ toasts: [...(st.toasts || []), { id, text, kind }] }));
+    const action = opts.action && opts.action.go ? { label: opts.action.label || 'Undo', go: opts.action.go } : null;
+    this.setState(st => ({ toasts: [...(st.toasts || []), { id, text, kind, action }] }));
     // Long messages stay up long enough to read (about 60ms a character, up to 12s).
     const ms = opts.timeout != null ? opts.timeout : (kind === 'loading' ? 0 : Math.min(12000, Math.max(3200, String(text).length * 60)));
     if (ms) { clearTimeout(this._toastTimers && this._toastTimers[id]);
@@ -89,6 +92,8 @@ Object.assign(Component.prototype, {
       spinner: t.kind === 'loading', notSpinner: t.kind !== 'loading',
       dot: t.kind === 'success' ? 'var(--ok)' : t.kind === 'error' ? 'var(--bad)'
         : t.kind === 'loading' ? 'var(--brand)' : 'var(--ink-dim)',
+      hasAction: !!t.action, actionLabel: t.action ? t.action.label : '',
+      act: () => { this.dismissToast(t.id); if (t.action) t.action.go(); },
       close: () => this.dismissToast(t.id)
     }));
   }

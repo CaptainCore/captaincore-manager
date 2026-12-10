@@ -407,17 +407,91 @@ Object.assign(Component.prototype, {
   },
 
   // Patch a conversation: the open one, or `id` (context menus on rows).
+  // An operator's status change that takes the conversation out of the list
+  // they are working (Close or Snooze from Active, Reopen from Closed) drops
+  // the row, opens its neighbour when it was the open thread (the next one
+  // down, or the one above at the bottom of the list), and offers an Undo
+  // (toast button, or Cmd/Ctrl+Z) for 10 seconds.
   chatPatch(patch, done, id) {
     const c = this._chat;
     id = id || (c && c.id);
     if (!c || !id) return;
+    const isOp = this.chatBoot().operator;
+    const was = c.list.find(x => x.id === id) || (c.conv && c.conv.conversation.id === id ? c.conv.conversation : null);
+    const prev = was ? { status: was.status, snoozed_until: was.snoozed_until || 0 } : null;
+    const kind = c.kind;
     this.api('/chat/conversations/' + id, { method: 'PATCH', body: patch }).then(r => {
       if (!r || r.code) throw new Error((r && r.message) || 'Could not update');
-      this.chatMergeConv(r.conversation);
-      if (done) this.toast(done, { kind: 'success' });
-      if (id === c.id) this.chatLoadConv(c.id, true);
-      if (this.chatBoot().operator) this.chatLoadList(true);
+      const gone = isOp && prev && patch.status && r.conversation && r.conversation.status !== prev.status
+        && c.kind === kind && !this.chatMatchesFilter(r.conversation, true);
+      if (gone) {
+        const i = c.list.findIndex(x => x.id === id);
+        const next = i > -1 ? (c.list[i + 1] || c.list[i - 1] || null) : null;
+        const wasOpen = id === c.id;
+        this.chatMergeConv(r.conversation);
+        c.list = c.list.filter(x => x.id !== id);
+        if (wasOpen && i > -1) this.chatOpen(next ? next.id : 0);
+        else if (wasOpen) this.chatLoadConv(id, true);
+        this.chatUndoSet({ id, kind, prev, wasOpen, done: done || 'Updated' });
+      } else {
+        this.chatMergeConv(r.conversation);
+        if (done) this.toast(done, { kind: 'success' });
+        if (id === c.id) this.chatLoadConv(c.id, true);
+      }
+      if (isOp) this.chatLoadList(true);
     }).catch(e => this.toast(e && e.message !== 'auth' ? e.message : 'Could not update', { kind: 'error' }));
+  },
+
+  chatUndoSet(u) {
+    const c = this._chat;
+    clearTimeout(c.undoTimer);
+    if (c.undo && c.undo.toast) this.dismissToast(c.undo.toast);
+    u.toast = this.toast(u.done, { kind: 'success', timeout: 10000, action: { label: 'Undo', go: () => this.chatUndo() } });
+    c.undo = u;
+    c.undoTimer = setTimeout(() => { if (c.undo === u) c.undo = null; }, 10000);
+    this.chatUndoKeysInit();
+  },
+
+  // Put the last status change back: the status it had (a snooze that has
+  // not run out comes back as the same snooze), and the thread reopens
+  // when it was the one on screen.
+  chatUndo() {
+    const c = this._chat;
+    const u = c && c.undo;
+    if (!u) return;
+    c.undo = null;
+    clearTimeout(c.undoTimer);
+    if (u.toast) this.dismissToast(u.toast);
+    const p = u.prev;
+    const body = p.status === 'snoozed' && p.snoozed_until > Date.now() / 1000 + 60 ? { status: 'snoozed', snoozed_until: p.snoozed_until }
+      : { status: p.status === 'snoozed' ? 'open' : p.status };
+    this.api('/chat/conversations/' + u.id, { method: 'PATCH', body }).then(r => {
+      if (!r || r.code) throw new Error((r && r.message) || 'Could not undo');
+      if (c.kind === u.kind) {
+        this.chatMergeConv(r.conversation);
+        if (u.wasOpen) this.chatOpen(u.id);
+        this.chatLoadList(true);
+      }
+      this.toast(body.status === 'open' ? 'Reopened' : body.status === 'closed' ? 'Closed again' : 'Snoozed again', { kind: 'success' });
+    }).catch(e => this.toast(e && e.message !== 'auth' ? e.message : 'Could not undo', { kind: 'error' }));
+  },
+
+  // Cmd/Ctrl+Z outside a text field undoes the last close or snooze while
+  // its toast is up (Triage keeps its own undo, which this reaches too).
+  chatUndoKeysInit() {
+    if (this._chatUndoKeys) return;
+    this._chatUndoKeys = e => {
+      if (!(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey || String(e.key).toLowerCase() !== 'z') return;
+      const s = this.state;
+      const c = this._chat;
+      if (!c || (s.route !== 'chat' && s.route !== 'relay') || s.paletteOpen || s.ucOpen || s.ctxMenu) return;
+      const el = e.target;
+      if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)) return;
+      const t = c.tri;
+      if (s.route === 'chat' && s.chatTriage && t && t.undo) { e.preventDefault(); this.cctUndo(); return; }
+      if (c.undo) { e.preventDefault(); this.chatUndo(); }
+    };
+    window.addEventListener('keydown', this._chatUndoKeys);
   },
 
   // Snooze choices for the open conversation, or `id`. `prefix` labels them
@@ -856,9 +930,11 @@ Object.assign(Component.prototype, {
     if (c.conv && c.conv.conversation.id === conv.id) Object.assign(c.conv.conversation, conv);
   },
 
-  chatMatchesFilter(conv) {
+  // anySearch: judge by the status filter alone, even while a search is in
+  // the box (the server applies the same filter to search results).
+  chatMatchesFilter(conv, anySearch) {
     const c = this._chat;
-    if (c.q.trim()) return false;
+    if (c.q.trim() && !anySearch) return false;
     if (c.filter === 'all') return true;
     if (c.kind === 'relay') return c.filter === 'active' ? (conv.status !== 'closed' || !!conv.pinned)
       : c.filter === 'inactive' ? (conv.status === 'closed' && !conv.pinned) : conv.relay_state === c.filter;

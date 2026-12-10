@@ -11405,6 +11405,9 @@ button.ccc-edited:hover{color:var(--ink)}
           <span style="width:8px;height:8px;border-radius:50%;background:{{ t.dot }};flex:none"></span>
         </sc-if>
         <span style="font:500 var(--fs-13) var(--sans);line-height:1.4;color:var(--ink);overflow-wrap:anywhere">{{ t.text }}</span>
+        <sc-if value="{{ t.hasAction }}" hint-placeholder-val="{{ false }}">
+          <button type="button" onClick="{{ t.act }}" style="flex:none;border:0;background:transparent;padding:0;cursor:pointer;color:var(--brand);font:700 var(--fs-13) var(--sans)" style-hover="text-decoration:underline">{{ t.actionLabel }}</button>
+        </sc-if>
         <span onClick="{{ t.close }}" style="cursor:pointer;color:var(--ink-dim);font:600 var(--fs-13) var(--sans);flex:none;margin-left:2px" style-hover="color:var(--ink)">✕</span>
       </div>
     </sc-for>
