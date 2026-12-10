@@ -439,8 +439,10 @@ class DnsReplica {
 				return self::record( $row, $zone, $domain, $source_id, $report, $dry_run );
 			}
 			$records = self::constellix_records( $source_id );
-			if ( Remote\Constellix::is_error( $records ) ) {
-				$report['error'] = 'Constellix: ' . Remote\Constellix::error_text( $records );
+			// Success is an array of records; Constellix::is_error() calls any
+			// non-object an error, so test for the array instead.
+			if ( ! is_array( $records ) ) {
+				$report['error'] = 'Constellix: ' . ( Remote\Constellix::error_text( $records ) ?: 'could not read the zone\'s records.' );
 				return self::record( $row, $zone, $domain, $source_id, $report, $dry_run );
 			}
 		}
