@@ -283,6 +283,7 @@ class ComposerStaticInit9f7509cc1c55bc410ccf6f05510f2050
         'CaptainCore\\CoreUpdateRunsCLI' => __DIR__ . '/../..' . '/app/CoreUpdateRunsCLI.php',
         'CaptainCore\\DB' => __DIR__ . '/../..' . '/app/DB.php',
         'CaptainCore\\Defaults' => __DIR__ . '/../..' . '/app/Defaults.php',
+        'CaptainCore\\DnsAliases' => __DIR__ . '/../..' . '/app/DnsAliases.php',
         'CaptainCore\\DnsCLI' => __DIR__ . '/../..' . '/app/DnsCLI.php',
         'CaptainCore\\DnsReplica' => __DIR__ . '/../..' . '/app/DnsReplica.php',
         'CaptainCore\\DnsReplicaCLI' => __DIR__ . '/../..' . '/app/DnsReplicaCLI.php',

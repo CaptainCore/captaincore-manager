@@ -18,9 +18,9 @@ if ( ! defined( 'ABSPATH' ) ) {
  * nothing; running it after a Constellix edit carries that edit over.
  *
  * What does not carry over as-is:
- * - ANAME (apex alias): Route 53 aliases only reach AWS resources, so the
- *   target is resolved here and written as A/AAAA, with the targets kept on
- *   the replica row for refresh_anames().
+ * - ANAME: Route 53 aliases only reach AWS resources. Below the apex, the
+ *   only record at its name becomes a CNAME; otherwise the target is resolved
+ *   here and written as A/AAAA, kept in step by refresh_aliases() (DnsAliases).
  * - HTTP (Constellix URL redirect): no DNS equivalent anywhere; kept in
  *   `skipped` until a redirect host takes them over.
  * - Disabled records or values, and non-standard modes (failover, pools):
@@ -138,6 +138,7 @@ class DnsReplica {
 		$resolve = $options['resolve'] ?? [ self::class, 'resolve' ];
 		$sets    = [];
 		$anames  = [];
+		$pending = [];
 		$skipped = [];
 
 		$add = function ( $name, $type, $ttl, $values ) use ( &$sets ) {
@@ -208,24 +209,14 @@ class DnsReplica {
 					break;
 
 				case 'ANAME':
+					// Resolved after the loop, once every other record at the name is known.
 					$targets = [];
 					foreach ( $live as $item ) {
 						$targets[] = rtrim( strtolower( self::qualify( $item->value, $zone ) ), '.' );
 					}
-					$a    = [];
-					$aaaa = [];
-					foreach ( $targets as $target ) {
-						$a    = array_merge( $a, (array) call_user_func( $resolve, $target, 'A' ) );
-						$aaaa = array_merge( $aaaa, (array) call_user_func( $resolve, $target, 'AAAA' ) );
+					if ( $targets ) {
+						$pending[] = [ 'name' => $name, 'targets' => $targets, 'ttl' => $ttl, 'label' => $label ];
 					}
-					$flat_ttl = min( $ttl, self::ANAME_TTL );
-					$anames[] = [ 'name' => $name, 'targets' => $targets, 'ttl' => $flat_ttl ];
-					if ( ! $a && ! $aaaa ) {
-						$skipped[] = [ 'record' => $label, 'reason' => 'ANAME target did not resolve: ' . implode( ', ', $targets ) ];
-						break;
-					}
-					$add( $name, 'A', $flat_ttl, array_map( function ( $v ) { return self::normalize_value( 'A', $v ); }, $a ) );
-					$add( $name, 'AAAA', $flat_ttl, array_map( function ( $v ) { return self::normalize_value( 'AAAA', $v ); }, $aaaa ) );
 					break;
 
 				case 'MX':
@@ -289,6 +280,41 @@ class DnsReplica {
 				default:
 					$skipped[] = [ 'record' => $label, 'reason' => "type $type not replicated", 'value' => substr( wp_json_encode( $record->value ), 0, 200 ) ];
 			}
+		}
+
+		// ANAME. Below the apex a CNAME does the same job natively, when it is
+		// the only record at its name and follows one host. Anything else is
+		// flattened to A/AAAA and kept in step by refresh_aliases().
+		$aname_names = array_count_values( array_column( $pending, 'name' ) );
+		foreach ( $pending as $p ) {
+			$name     = $p['name'];
+			$crowded  = $aname_names[ $name ] > 1;
+			foreach ( $sets as $set ) {
+				if ( $set['Name'] === $name ) {
+					$crowded = true;
+					break;
+				}
+			}
+			if ( $name !== "$zone." && count( $p['targets'] ) === 1 && ! $crowded ) {
+				$add( $name, 'CNAME', $p['ttl'], [ $p['targets'][0] . '.' ] );
+				continue;
+			}
+			$a    = [];
+			$aaaa = [];
+			foreach ( $p['targets'] as $target ) {
+				$a    = array_merge( $a, (array) call_user_func( $resolve, $target, 'A' ) );
+				$aaaa = array_merge( $aaaa, (array) call_user_func( $resolve, $target, 'AAAA' ) );
+			}
+			$a        = array_values( array_unique( array_map( function ( $v ) { return self::normalize_value( 'A', $v ); }, $a ) ) );
+			$aaaa     = array_values( array_unique( array_map( function ( $v ) { return self::normalize_value( 'AAAA', $v ); }, $aaaa ) ) );
+			$flat_ttl = min( $p['ttl'], self::ANAME_TTL );
+			$anames[] = [ 'name' => $name, 'targets' => $p['targets'], 'ttl' => $flat_ttl, 'a' => $a, 'aaaa' => $aaaa ];
+			if ( ! $a && ! $aaaa ) {
+				$skipped[] = [ 'record' => $p['label'], 'reason' => 'ANAME target did not resolve: ' . implode( ', ', $p['targets'] ) ];
+				continue;
+			}
+			$add( $name, 'A', $flat_ttl, $a );
+			$add( $name, 'AAAA', $flat_ttl, $aaaa );
 		}
 
 		// A CNAME cannot share its name with any other type; Route 53 refuses the batch.
@@ -501,6 +527,18 @@ class DnsReplica {
 			return self::record( $row, $zone, $domain, $source_id, $report, $dry_run );
 		}
 		[ $changes, $foreign ] = self::diff( $translated['sets'], $existing );
+		// An ANAME whose target did not resolve this run keeps what Route 53 serves.
+		$unresolved = [];
+		foreach ( $translated['anames'] as $a ) {
+			if ( empty( $a['a'] ) && empty( $a['aaaa'] ) ) {
+				$unresolved[ strtolower( $a['name'] ) ] = true;
+			}
+		}
+		if ( $unresolved ) {
+			$changes = array_values( array_filter( $changes, function ( $c ) use ( $unresolved ) {
+				return ! ( $c['Action'] === 'DELETE' && in_array( $c['Type'], [ 'A', 'AAAA' ], true ) && isset( $unresolved[ strtolower( $c['Name'] ) ] ) );
+			} ) );
+		}
 		$report['changes']     = $changes;
 		$report['foreign']     = $foreign;
 
@@ -541,6 +579,7 @@ class DnsReplica {
 		if ( $report['status'] === 'synced' ) {
 			$data['desired_hash']   = $report['hash'] ?? '';
 			$data['last_synced_at'] = $now;
+			DnsAliases::reconcile( $zone, $report['anames'] );
 		}
 		if ( $row ) {
 			// A failed run keeps what the last good run learned.
@@ -715,8 +754,8 @@ class DnsReplica {
 			return new \WP_Error( 'route53_unavailable', 'Could not load the Route 53 zone: ' . Remote\Route53::error_text( $sets ), [ 'status' => 503 ] );
 		}
 		$flattened = [];
-		foreach ( (array) json_decode( (string) $row->anames, true ) as $a ) {
-			$flattened[ strtolower( $a['name'] ) ] = implode( ', ', $a['targets'] );
+		foreach ( DnsAliases::for_zone( $row->name ) as $a ) {
+			$flattened[ $a->name ] = implode( ', ', (array) json_decode( (string) $a->targets, true ) );
 		}
 		$records = [];
 		foreach ( $sets as $set ) {
@@ -793,59 +832,288 @@ class DnsReplica {
 		return $new ? self::set_to_editor( $zone, $new ) : [ 'deleted' => true ];
 	}
 
+	/* ------------------------------------------------------------------
+	 * Flattened ANAMEs, kept in step (DnsAliases)
+	 * ------------------------------------------------------------------ */
+
+	/** Consecutive failed runs (5 minutes apart) before an alias is "failing" and signalled. */
+	const ALIAS_FAILING_AFTER = 12;
+
 	/**
-	 * Re-resolves every flattened ANAME and rewrites the A/AAAA sets that
-	 * moved. Meant for a cron every few minutes once Route 53 answers live.
+	 * Re-resolves every flattened ANAME and rewrites the A/AAAA sets whose
+	 * answer moved. Runs every five minutes (captaincore_dns_tick). A normal
+	 * run compares with the values it last wrote, so it costs no Route 53
+	 * calls; once a day, or after a failed write, it compares with Route 53
+	 * itself to undo a hand edit. A lookup that fails never removes a record:
+	 * the last good answer stays until the target resolves again.
 	 *
-	 * @return array [ zone => changes applied ]
+	 * @param bool  $dry_run Report without writing.
+	 * @param array $options resolve (callable), verify (bool: compare every zone with Route 53 now).
+	 * @return array [ zone => changes applied | 'error: …' ]
 	 */
-	public static function refresh_anames( $dry_run = false ) {
+	public static function refresh_aliases( $dry_run = false, $options = [] ) {
+		$resolve = $options['resolve'] ?? [ self::class, 'resolve' ];
+		$now     = current_time( 'mysql' );
+		$day_ago = current_time( 'timestamp' ) - DAY_IN_SECONDS;
+		$zones   = [];
+		foreach ( DnsAliases::all_rows() as $row ) {
+			$zones[ $row->zone ][] = $row;
+		}
 		$out = [];
-		foreach ( DnsReplicas::by_provider( 'route53', 'synced' ) as $row ) {
-			$anames = json_decode( (string) $row->anames, true );
-			if ( empty( $anames ) || $row->remote_zone_id === '' ) {
+		foreach ( $zones as $zone => $rows ) {
+			$replica = DnsReplicas::for_zone( $zone );
+			if ( ! $replica || $replica->remote_zone_id === '' ) {
 				continue;
 			}
-			$existing = Remote\Route53::list_rrsets( $row->remote_zone_id );
-			if ( Remote\Route53::is_error( $existing ) ) {
-				$out[ $row->name ] = 'error: ' . Remote\Route53::error_text( $existing );
+			$resolved = [];
+			$verify   = ! empty( $options['verify'] );
+			foreach ( $rows as $row ) {
+				$answer = [ 'A' => [], 'AAAA' => [] ];
+				foreach ( (array) json_decode( (string) $row->targets, true ) as $target ) {
+					foreach ( [ 'A', 'AAAA' ] as $type ) {
+						$answer[ $type ] = array_merge( $answer[ $type ], (array) call_user_func( $resolve, $target, $type ) );
+					}
+				}
+				foreach ( [ 'A', 'AAAA' ] as $type ) {
+					$answer[ $type ] = array_values( array_unique( array_map( function ( $v ) use ( $type ) { return self::normalize_value( $type, $v ); }, $answer[ $type ] ) ) );
+					sort( $answer[ $type ] );
+				}
+				if ( ! $answer['A'] && ! $answer['AAAA'] ) {
+					$failures = (int) $row->failures + 1;
+					if ( ! $dry_run ) {
+						DnsAliases::update( [
+							'failures'   => $failures,
+							'status'     => $failures >= self::ALIAS_FAILING_AFTER ? 'failing' : $row->status,
+							'last_error' => 'No A or AAAA answer for ' . implode( ', ', (array) json_decode( (string) $row->targets, true ) ),
+							'checked_at' => $now,
+							'updated_at' => $now,
+						], [ 'dns_alias_id' => $row->dns_alias_id ] );
+					}
+					continue;
+				}
+				$resolved[] = [ $row, $answer ];
+				if ( empty( $row->verified_at ) || strtotime( $row->verified_at ) < $day_ago ) {
+					$verify = true;
+				}
+			}
+			if ( ! $resolved ) {
 				continue;
 			}
-			$have = [];
-			foreach ( $existing as $set ) {
-				$have[ strtolower( $set['Name'] ) . '|' . $set['Type'] ] = $set;
+			$live = [];
+			if ( $verify ) {
+				$sets = Remote\Route53::list_rrsets( $replica->remote_zone_id );
+				if ( Remote\Route53::is_error( $sets ) ) {
+					$out[ $zone ] = 'error: ' . Remote\Route53::error_text( $sets );
+					continue;
+				}
+				foreach ( $sets as $set ) {
+					if ( empty( $set['AliasTarget'] ) && empty( $set['SetIdentifier'] ) ) {
+						$live[ strtolower( $set['Name'] ) . '|' . $set['Type'] ] = $set;
+					}
+				}
 			}
 			$changes = [];
-			foreach ( $anames as $aname ) {
+			$moved   = [];
+			foreach ( $resolved as [ $row, $answer ] ) {
 				foreach ( [ 'A', 'AAAA' ] as $type ) {
-					$values = [];
-					foreach ( $aname['targets'] as $target ) {
-						$values = array_merge( $values, self::resolve( $target, $type ) );
+					if ( $verify ) {
+						$current = $live[ $row->name . '|' . $type ] ?? null;
+					} else {
+						$stored  = (array) json_decode( (string) ( $type === 'A' ? $row->a_values : $row->aaaa_values ), true );
+						$current = $stored ? [ 'Name' => $row->name, 'Type' => $type, 'TTL' => (int) $row->ttl, 'Values' => $stored ] : null;
 					}
-					$values = array_values( array_unique( $values ) );
-					$key    = $aname['name'] . '|' . $type;
-					$want   = [ 'Name' => $aname['name'], 'Type' => $type, 'TTL' => (int) $aname['ttl'], 'Values' => $values ];
-					if ( ! $values ) {
-						// A failed lookup must not blank a working apex; keep what is there.
-						continue;
-					}
-					if ( ! isset( $have[ $key ] ) || self::canonical( $have[ $key ] ) !== self::canonical( $want ) ) {
-						$changes[] = [ 'Action' => 'UPSERT' ] + $want;
+					$want = [ 'Name' => $row->name, 'Type' => $type, 'TTL' => (int) $row->ttl, 'Values' => $answer[ $type ] ];
+					if ( $answer[ $type ] ) {
+						if ( ! $current || self::canonical( $current ) !== self::canonical( $want ) ) {
+							$changes[]                  = [ 'Action' => 'UPSERT' ] + $want;
+							$moved[ $row->dns_alias_id ] = true;
+						}
+					} elseif ( $current ) {
+						// The target dropped this family (say, no more IPv6). The
+						// other family answered, so the name stays served.
+						$changes[]                  = [ 'Action' => 'DELETE' ] + $current;
+						$moved[ $row->dns_alias_id ] = true;
 					}
 				}
 			}
 			if ( $changes && ! $dry_run ) {
-				$applied = Remote\Route53::change_rrsets( $row->remote_zone_id, $changes, 'CaptainCore ANAME refresh' );
+				$applied = Remote\Route53::change_rrsets( $replica->remote_zone_id, $changes, 'CaptainCore ANAME refresh' );
 				if ( $applied !== true ) {
-					$out[ $row->name ] = 'error: ' . Remote\Route53::error_text( $applied );
+					$out[ $zone ] = 'error: ' . Remote\Route53::error_text( $applied );
+					// What we stored may not be what Route 53 holds: compare with it next run.
+					foreach ( $resolved as [ $row ] ) {
+						DnsAliases::update( [ 'verified_at' => null, 'last_error' => $out[ $zone ], 'updated_at' => $now ], [ 'dns_alias_id' => $row->dns_alias_id ] );
+					}
 					continue;
 				}
 			}
+			if ( ! $dry_run ) {
+				foreach ( $resolved as [ $row, $answer ] ) {
+					$data = [
+						'a_values'    => wp_json_encode( $answer['A'] ),
+						'aaaa_values' => wp_json_encode( $answer['AAAA'] ),
+						'failures'    => 0,
+						'status'      => 'ok',
+						'last_error'  => '',
+						'checked_at'  => $now,
+						'updated_at'  => $now,
+					];
+					if ( $verify ) {
+						$data['verified_at'] = $now;
+					}
+					if ( isset( $moved[ $row->dns_alias_id ] ) ) {
+						$data['changed_at'] = $now;
+						error_log( "CaptainCore: ANAME {$row->name} now " . implode( ' ', array_merge( $answer['A'], $answer['AAAA'] ) ) );
+					}
+					DnsAliases::update( $data, [ 'dns_alias_id' => $row->dns_alias_id ] );
+				}
+			}
 			if ( $changes ) {
-				$out[ $row->name ] = count( $changes );
+				$out[ $zone ] = count( $changes );
+			}
+		}
+		if ( ! $dry_run ) {
+			self::signal_failing_aliases();
+		}
+		return $out;
+	}
+
+	/**
+	 * Aliases that have not resolved for an hour, as security signals
+	 * (source dns, priority) so they reach the attention list; one clears
+	 * itself on the first good run.
+	 */
+	public static function signal_failing_aliases() {
+		$findings = [];
+		foreach ( DnsAliases::all_rows() as $row ) {
+			if ( $row->status !== 'failing' ) {
+				continue;
+			}
+			$name       = rtrim( $row->name, '.' );
+			$serving    = array_merge( (array) json_decode( (string) $row->a_values, true ), (array) json_decode( (string) $row->aaaa_values, true ) );
+			$findings[] = (object) [
+				'filename'              => 'dns:' . $name,
+				'signature_id'          => 'dns-aname-unresolved',
+				'signature_name'        => "ANAME target for $name does not resolve",
+				'signature_description' => 'Following ' . implode( ', ', (array) json_decode( (string) $row->targets, true ) ) . ', which has had no A/AAAA answer for ' . (int) $row->failures * 5 . ' minutes. Route 53 keeps serving ' . ( $serving ? implode( ' ', $serving ) : 'nothing' ) . '.',
+				'matched_text'          => (string) $row->last_error,
+				'severity'              => 'high',
+				'content_hash'          => hash( 'sha256', 'dns-aname-unresolved|' . $name ),
+			];
+		}
+		return MalwareFindings::sync_state( 0, 0, 'dns:route53', 'dns', $findings );
+	}
+
+	/* ------------------------------------------------------------------
+	 * Follow Constellix: a write there re-syncs the replica
+	 * ------------------------------------------------------------------ */
+
+	const QUEUE_OPTION = 'captaincore_dns_replica_queue';
+
+	/** Seconds a zone waits after its last Constellix write, so a burst of edits syncs once. */
+	const QUEUE_SETTLE = 45;
+
+	/**
+	 * Called after every successful Constellix write (Remote\Constellix). A
+	 * zone that has a replica is queued for a sync; zones never copied are
+	 * not ours to copy here. A deleted Constellix zone only marks its replica:
+	 * the Route 53 zone is removed by hand (`dns-replica delete`).
+	 */
+	public static function constellix_changed( $remote_id, $method, $endpoint ) {
+		global $wpdb;
+		if ( ! self::following() ) {
+			return;
+		}
+		$table = $wpdb->base_prefix . 'captaincore_dns_replicas';
+		$row   = $wpdb->get_row( $wpdb->prepare( "SELECT * FROM $table WHERE provider = 'route53' AND source_remote_id = %s", (string) $remote_id ) );
+		if ( ! $row ) {
+			return;
+		}
+		if ( $method === 'DELETE' && preg_match( '~^domains/\d+$~', $endpoint ) ) {
+			DnsReplicas::update( [ 'status' => 'orphaned', 'last_error' => 'The Constellix zone was deleted; the Route 53 zone is still there.', 'updated_at' => current_time( 'mysql' ) ], [ 'dns_replica_id' => $row->dns_replica_id ] );
+			return;
+		}
+		$queue                = (array) get_site_option( self::QUEUE_OPTION, [] );
+		$queue[ $row->name ]  = time();
+		update_site_option( self::QUEUE_OPTION, $queue );
+	}
+
+	/** Following Constellix is on unless `captaincore_dns_replica_follow` is set to 0, and needs Route 53 keys. */
+	public static function following() {
+		return get_site_option( 'captaincore_dns_replica_follow', '1' ) !== '0' && Remote\Route53::configured();
+	}
+
+	/**
+	 * Syncs the queued zones whose last write has settled.
+	 *
+	 * @return array [ zone => status ]
+	 */
+	public static function run_queue( $settle = self::QUEUE_SETTLE ) {
+		$queue = (array) get_site_option( self::QUEUE_OPTION, [] );
+		$out   = [];
+		foreach ( $queue as $zone => $at ) {
+			if ( time() - (int) $at < $settle ) {
+				continue;
+			}
+			$report       = self::sync( $zone, null, [ 'create' => false ] );
+			$out[ $zone ] = $report['status'] === 'error' ? 'error: ' . $report['error'] : $report['status'] . ' (' . count( $report['changes'] ) . ' changes)';
+			// Re-read: a write during the sync queued the zone again, keep that.
+			$latest = (array) get_site_option( self::QUEUE_OPTION, [] );
+			if ( isset( $latest[ $zone ] ) && (int) $latest[ $zone ] === (int) $at ) {
+				unset( $latest[ $zone ] );
+				update_site_option( self::QUEUE_OPTION, $latest );
 			}
 		}
 		return $out;
+	}
+
+	/** The five-minute DNS job: queued Constellix changes, then flattened ANAMEs. */
+	public static function tick() {
+		if ( ! Remote\Route53::configured() ) {
+			return;
+		}
+		self::run_queue();
+		self::refresh_aliases();
+	}
+
+	/**
+	 * Deletes a replica's Route 53 zone (every record set but the apex NS and
+	 * SOA first, as Route 53 requires) and forgets the replica.
+	 *
+	 * @return true|string Error text.
+	 */
+	public static function delete_replica( $zone ) {
+		$row = DnsReplicas::for_zone( $zone );
+		if ( ! $row ) {
+			return "No Route 53 replica for $zone.";
+		}
+		if ( $row->remote_zone_id !== '' ) {
+			$sets = Remote\Route53::list_rrsets( $row->remote_zone_id );
+			if ( Remote\Route53::is_error( $sets ) ) {
+				return 'Route 53: ' . Remote\Route53::error_text( $sets );
+			}
+			$changes = [];
+			foreach ( $sets as $set ) {
+				if ( strtolower( $set['Name'] ) === $row->name . '.' && in_array( $set['Type'], [ 'NS', 'SOA' ], true ) ) {
+					continue;
+				}
+				$changes[] = [ 'Action' => 'DELETE' ] + $set;
+			}
+			if ( $changes ) {
+				$applied = Remote\Route53::change_rrsets( $row->remote_zone_id, $changes, 'CaptainCore delete replica' );
+				if ( $applied !== true ) {
+					return 'Route 53: ' . Remote\Route53::error_text( $applied );
+				}
+			}
+			$deleted = Remote\Route53::delete_zone( $row->remote_zone_id );
+			if ( Remote\Route53::is_error( $deleted ) ) {
+				return 'Route 53: ' . Remote\Route53::error_text( $deleted );
+			}
+		}
+		global $wpdb;
+		$wpdb->delete( $wpdb->base_prefix . 'captaincore_dns_replicas', [ 'dns_replica_id' => $row->dns_replica_id ] );
+		DnsAliases::remove_zone( $row->name );
+		return true;
 	}
 
 }

@@ -151,6 +151,16 @@ class Constellix {
     }
 
     /**
+     * Tells the Route 53 replica a zone changed (DnsReplica::constellix_changed),
+     * after any successful write under domains/{id}.
+     */
+    private static function changed( $method, $endpoint, $ok ) {
+        if ( $ok && preg_match( '~^domains/(\d+)(/|$)~', $endpoint, $m ) ) {
+            do_action( 'captaincore_constellix_zone_changed', $m[1], $method, $endpoint );
+        }
+    }
+
+    /**
      * True when a get/post/put/delete result is a failure.
      */
     public static function is_error( $response ) {
@@ -268,7 +278,9 @@ class Constellix {
             'body'    => json_encode( $parameters ),
             'method'  => 'POST',
         ];
-        return self::result( wp_remote_post( "https://api.dns.constellix.com/v4/$endpoint", $args ), 'POST', $endpoint );
+        $result = self::result( wp_remote_post( "https://api.dns.constellix.com/v4/$endpoint", $args ), 'POST', $endpoint );
+        self::changed( 'POST', $endpoint, ! self::is_error( $result ) );
+        return $result;
     }
 
     /**
@@ -290,6 +302,10 @@ class Constellix {
         ];
         
         $remote = wp_remote_post( "https://api.dns.constellix.com/v4/$endpoint", $args );
+        if ( ! is_wp_error( $remote ) ) {
+            $code = (int) wp_remote_retrieve_response_code( $remote );
+            self::changed( $args['method'], $endpoint, $code >= 200 && $code < 300 );
+        }
     
         if ( is_wp_error( $remote ) ) {
             return $remote;
@@ -316,7 +332,9 @@ class Constellix {
             'body'    => json_encode( $parameters ),
             'method'  => 'PUT',
         ];
-        return self::result( wp_remote_post( "https://api.dns.constellix.com/v4/$endpoint", $args ), 'PUT', $endpoint );
+        $result = self::result( wp_remote_post( "https://api.dns.constellix.com/v4/$endpoint", $args ), 'PUT', $endpoint );
+        self::changed( 'PUT', $endpoint, ! self::is_error( $result ) );
+        return $result;
     }
 
     /**
@@ -338,6 +356,10 @@ class Constellix {
         ];
 
         $remote = wp_remote_post( "https://api.dns.constellix.com/v4/$endpoint", $args );
+        if ( ! is_wp_error( $remote ) ) {
+            $code = (int) wp_remote_retrieve_response_code( $remote );
+            self::changed( $args['method'], $endpoint, $code >= 200 && $code < 300 );
+        }
     
         if ( is_wp_error( $remote ) ) {
             return $remote;
@@ -364,6 +386,7 @@ class Constellix {
             'method'  => 'DELETE',
         ];
         $result = self::result( wp_remote_post( "https://api.dns.constellix.com/v4/$endpoint", $args ), 'DELETE', $endpoint );
+        self::changed( 'DELETE', $endpoint, $result === null || ! self::is_error( $result ) );
         if ( $result === null ) {
             // 204 No Content.
             return (object) [ "message" => "Record deleted" ];
@@ -389,6 +412,10 @@ class Constellix {
         ];
 
         $remote = wp_remote_post( "https://api.dns.constellix.com/v4/$endpoint", $args );
+        if ( ! is_wp_error( $remote ) ) {
+            $code = (int) wp_remote_retrieve_response_code( $remote );
+            self::changed( $args['method'], $endpoint, $code >= 200 && $code < 300 );
+        }
     
         if ( is_wp_error( $remote ) ) {
             return $remote;

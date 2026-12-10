@@ -3011,8 +3011,19 @@ add_action( 'captaincore_chat_event', [ 'CaptainCore\ChatRelay', 'publish' ], 10
 // checks every minute; chat requests nudge it too, so a quiet cron only
 // delays an email until the next chat request.
 add_filter( 'cron_schedules', function ( $schedules ) {
-	$schedules['captaincore_minute'] = [ 'interval' => 60, 'display' => 'Every minute (CaptainCore)' ];
+	$schedules['captaincore_minute']       = [ 'interval' => 60, 'display' => 'Every minute (CaptainCore)' ];
+	$schedules['captaincore_five_minutes'] = [ 'interval' => 300, 'display' => 'Every five minutes (CaptainCore)' ];
 	return $schedules;
+} );
+
+// The Route 53 DNS replica: a Constellix write queues its zone, and every
+// five minutes the queue syncs and flattened ANAMEs re-resolve (DnsReplica::tick).
+add_action( 'captaincore_constellix_zone_changed', [ 'CaptainCore\DnsReplica', 'constellix_changed' ], 10, 3 );
+add_action( 'captaincore_dns_tick', [ 'CaptainCore\DnsReplica', 'tick' ] );
+add_action( 'init', function () {
+	if ( ! wp_next_scheduled( 'captaincore_dns_tick' ) ) {
+		wp_schedule_event( time() + 300, 'captaincore_five_minutes', 'captaincore_dns_tick' );
+	}
 } );
 function captaincore_schedule_chat_notify() {
 	if ( ! wp_next_scheduled( 'captaincore_chat_notify' ) ) {

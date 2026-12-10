@@ -10,7 +10,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 class DB {
 
     /** Schema level this build expects. Bump when a migration is added. */
-    const REQUIRED_VERSION = 87;
+    const REQUIRED_VERSION = 88;
 
     private static function _table() {
         global $wpdb;
@@ -1967,6 +1967,44 @@ class DB {
 
         if ( ! empty( $wpdb->last_error ) ) {
             return $wpdb->last_error;
+        }
+
+        // v88: hostnames CaptainCore keeps flattened to A/AAAA on the DNS replica
+        // (ANAME at an apex: Route 53 aliases only reach AWS). One row per name.
+        $sql = "CREATE TABLE `{$wpdb->base_prefix}captaincore_dns_aliases` (
+            dns_alias_id bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT,
+            provider varchar(40) NOT NULL DEFAULT 'route53',
+            zone varchar(191) NOT NULL DEFAULT '',
+            name varchar(255) NOT NULL DEFAULT '',
+            targets text,
+            ttl int(10) UNSIGNED NOT NULL DEFAULT 300,
+            a_values text,
+            aaaa_values text,
+            status varchar(20) NOT NULL DEFAULT 'ok',
+            failures int(10) UNSIGNED NOT NULL DEFAULT 0,
+            last_error text,
+            checked_at datetime DEFAULT NULL,
+            changed_at datetime DEFAULT NULL,
+            verified_at datetime DEFAULT NULL,
+            created_at datetime NOT NULL,
+            updated_at datetime NOT NULL,
+        PRIMARY KEY  (dns_alias_id),
+        UNIQUE KEY provider_name (provider,name(191)),
+        KEY zone (zone)
+        ) $charset_collate;";
+
+        dbDelta($sql);
+
+        if ( ! empty( $wpdb->last_error ) ) {
+            return $wpdb->last_error;
+        }
+
+        // v88: carry the ANAMEs the replica already flattened into the aliases table.
+        if ( $version < 88 ) {
+            $replicas = $wpdb->get_results( "SELECT name, anames FROM {$wpdb->base_prefix}captaincore_dns_replicas WHERE provider = 'route53' AND anames LIKE '[{%'" );
+            foreach ( $replicas as $replica ) {
+                DnsAliases::reconcile( $replica->name, json_decode( (string) $replica->anames, true ) );
+            }
         }
 
         // Backfill account_user levels for v39

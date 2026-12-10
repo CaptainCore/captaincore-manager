@@ -295,18 +295,40 @@ class DnsReplicaCLI {
 	}
 
 	/**
-	 * Re-resolve flattened ANAMEs and update the Route 53 A/AAAA sets that moved.
+	 * Re-resolve every flattened ANAME and rewrite the A/AAAA records whose answer moved.
+	 *
+	 * Runs on its own every five minutes (captaincore_dns_tick).
 	 *
 	 * ## OPTIONS
 	 *
 	 * [--dry-run]
 	 * : Report without writing.
 	 *
+	 * [--verify]
+	 * : Compare with Route 53 itself, not the last written values.
+	 *
+	 * [--list]
+	 * : List the flattened ANAMEs and their state.
+	 *
 	 * @subcommand refresh-anames
 	 * @when after_wp_load
 	 */
 	public function refresh_anames( $args, $assoc ) {
-		$out = DnsReplica::refresh_anames( ! empty( $assoc['dry-run'] ) );
+		if ( ! empty( $assoc['list'] ) ) {
+			$rows = array_map( function ( $r ) {
+				return [
+					'name'     => rtrim( $r->name, '.' ),
+					'follows'  => implode( ', ', (array) json_decode( (string) $r->targets, true ) ),
+					'serving'  => implode( ' ', array_merge( (array) json_decode( (string) $r->a_values, true ), (array) json_decode( (string) $r->aaaa_values, true ) ) ),
+					'status'   => $r->status . ( $r->failures ? " ({$r->failures} misses)" : '' ),
+					'checked'  => $r->checked_at,
+					'changed'  => $r->changed_at,
+				];
+			}, DnsAliases::all_rows() );
+			\WP_CLI\Utils\format_items( 'table', $rows, [ 'name', 'follows', 'serving', 'status', 'checked', 'changed' ] );
+			return;
+		}
+		$out = DnsReplica::refresh_aliases( ! empty( $assoc['dry-run'] ), [ 'verify' => ! empty( $assoc['verify'] ) ] );
 		if ( ! $out ) {
 			\WP_CLI::success( 'Every flattened ANAME is current.' );
 			return;
@@ -314,6 +336,57 @@ class DnsReplicaCLI {
 		foreach ( $out as $zone => $result ) {
 			\WP_CLI::log( "$zone: $result" );
 		}
+	}
+
+	/**
+	 * Sync the zones queued by Constellix writes.
+	 *
+	 * A write to a replicated zone at Constellix queues it; the five-minute
+	 * job syncs it once its edits settle. Turn following off with
+	 * `wp site option update captaincore_dns_replica_follow 0`.
+	 *
+	 * ## OPTIONS
+	 *
+	 * [--now]
+	 * : Sync every queued zone, settled or not. Without it, only list the queue.
+	 *
+	 * @when after_wp_load
+	 */
+	public function queue( $args, $assoc ) {
+		if ( empty( $assoc['now'] ) ) {
+			$queue = (array) get_site_option( DnsReplica::QUEUE_OPTION, [] );
+			\WP_CLI::log( 'Following Constellix: ' . ( DnsReplica::following() ? 'on' : 'off' ) );
+			foreach ( $queue as $zone => $at ) {
+				\WP_CLI::log( "$zone\tqueued " . human_time_diff( (int) $at ) . ' ago' );
+			}
+			\WP_CLI::log( count( $queue ) . ' queued.' );
+			return;
+		}
+		foreach ( DnsReplica::run_queue( 0 ) as $zone => $result ) {
+			\WP_CLI::log( "$zone: $result" );
+		}
+	}
+
+	/**
+	 * Delete a zone's Route 53 replica: its records, the hosted zone, and the replica row.
+	 *
+	 * ## OPTIONS
+	 *
+	 * <domain>
+	 * : Zone name.
+	 *
+	 * [--yes]
+	 * : Skip the confirmation.
+	 *
+	 * @when after_wp_load
+	 */
+	public function delete( $args, $assoc ) {
+		\WP_CLI::confirm( "Delete the Route 53 zone for {$args[0]}?", $assoc );
+		$result = DnsReplica::delete_replica( $args[0] );
+		if ( $result !== true ) {
+			\WP_CLI::error( $result );
+		}
+		\WP_CLI::success( "Deleted the Route 53 replica of {$args[0]}." );
 	}
 
 }

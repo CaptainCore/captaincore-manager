@@ -157,6 +157,7 @@ return array(
     'CaptainCore\\CoreUpdateRunsCLI' => $baseDir . '/app/CoreUpdateRunsCLI.php',
     'CaptainCore\\DB' => $baseDir . '/app/DB.php',
     'CaptainCore\\Defaults' => $baseDir . '/app/Defaults.php',
+    'CaptainCore\\DnsAliases' => $baseDir . '/app/DnsAliases.php',
     'CaptainCore\\DnsCLI' => $baseDir . '/app/DnsCLI.php',
     'CaptainCore\\DnsReplica' => $baseDir . '/app/DnsReplica.php',
     'CaptainCore\\DnsReplicaCLI' => $baseDir . '/app/DnsReplicaCLI.php',
