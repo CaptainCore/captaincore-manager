@@ -1283,10 +1283,11 @@ Object.assign(Component.prototype, {
       dmaQ: s.dmaQ || '', onDmaQ: e => this.setState({ dmaQ: e.target.value }),
       dmaRows, dmaHasRows: dmaRows.length > 0, dmaEmpty: !!s.dmaOpen && dmaRows.length === 0,
       dnsNotice: !!dnsNote, dnsNoticeText: dnsNote,
-      // Provider switch (operators): the live Constellix zone, or its Route 53
-      // replica edited through the same editor. Route 53 has no zone import /
-      // BIND export here, and its banner says edits do not reach Constellix.
-      dnsShowProv: isOpDom,
+      // Provider switch, administrators only while Route 53 is in testing: the
+      // live Constellix zone, or its Route 53 replica edited through the same
+      // editor. Route 53 has no zone import / BIND export here, and its banner
+      // says edits do not reach Constellix. The REST routes are admin-only too.
+      dnsShowProv: (window.CC_BOOT || {}).role === 'administrator',
       dnsProvTabs: [['constellix', 'Constellix', 'live'], ['route53', 'Route 53', 'replica']].map(([id, label, sub]) => {
         const on = (s.dnsProv || 'constellix') === id;
         return { label, sub, fg: on ? 'var(--brand-ink)' : 'var(--ink-dim)', bg: on ? 'var(--brand-soft)' : 'transparent',
