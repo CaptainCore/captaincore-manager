@@ -8,7 +8,8 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 /**
- * The Claude connector: a remote MCP server at /captaincore/v1/mcp.
+ * The AI connector: a remote MCP server at /captaincore/v1/mcp (Claude,
+ * ChatGPT, Claude Code, Codex and other MCP clients).
  *
  * Streamable HTTP without the optional SSE stream. Each POST carries one
  * JSON-RPC message (or a batch) and gets a plain JSON reply, so no session
@@ -298,9 +299,10 @@ class Mcp {
 			return self::text_result( "{$site->name} has no {$environment} environment.", true );
 		}
 
-		ActivityLog::log( 'ran', 'site', $site->site_id, $site->name, 'Claude ran a command on ' . ucfirst( $environment ), [
+		$client = McpAuth::current_client();
+		ActivityLog::log( 'ran', 'site', $site->site_id, $site->name, $client['label'] . ' ran a command on ' . ucfirst( $environment ), [
 			'command' => mb_substr( $command, 0, 2000 ),
-			'via'     => 'claude',
+			'via'     => $client['via'],
 		], $site->customer_id ? $site->customer_id : null );
 
 		$encoded = base64_encode( $command );
@@ -510,13 +512,14 @@ class Mcp {
 			$account_id  = (int) $m[1];
 		}
 
+		$client  = McpAuth::current_client();
 		$summary = wp_json_encode( $params, JSON_UNESCAPED_SLASHES );
-		ActivityLog::log( 'called', $entity_type, $entity_id, $entity_name, "Claude called {$method} {$path}", [
+		ActivityLog::log( 'called', $entity_type, $entity_id, $entity_name, "{$client['label']} called {$method} {$path}", [
 			'method' => $method,
 			'path'   => $path,
 			'params' => mb_substr( (string) $summary, 0, 2000 ),
 			'status' => (int) $status,
-			'via'    => 'claude',
+			'via'    => $client['via'],
 		], $account_id );
 	}
 }

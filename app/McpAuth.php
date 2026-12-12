@@ -8,24 +8,24 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 /**
- * Sign-in for the Claude connector (the MCP endpoint in Mcp.php).
+ * Sign-in for the AI connector (the MCP endpoint in Mcp.php).
  *
- * Claude's hosted apps (claude.ai, Desktop, mobile, Cowork) only reach a custom
- * connector through OAuth, so this is the smallest OAuth 2.1 authorization
- * server that satisfies them: discovery metadata, an approve page behind the
- * normal CaptainCore login, PKCE, and stateless client registration. The token
- * Claude ends up holding is an ordinary WordPress application password minted
- * for the user, tagged with APP_ID, so a connection shows up (and is revoked)
- * in the profile's application password list. No token table, no refresh
- * tokens: application passwords do not expire, and a revoked one sends Claude
- * back through sign-in.
+ * Hosted AI apps (Claude, ChatGPT) only reach a custom connector through
+ * OAuth, so this is the smallest OAuth 2.1 authorization server that satisfies
+ * them: discovery metadata, RFC 9207 issuer identification, an approve page
+ * behind the normal CaptainCore login, PKCE, and stateless client
+ * registration. The token the client ends up holding is an ordinary WordPress
+ * application password minted for the user, tagged with APP_ID, so a
+ * connection shows up (and is revoked) in the profile's application password
+ * list. No token table, no refresh tokens: application passwords do not
+ * expire, and a revoked one sends the client back through sign-in.
  *
- * A Claude password is accepted only by the connector endpoint. restrict()
+ * A connector password is accepted only by the MCP endpoint. restrict()
  * refuses it everywhere else (Basic auth on other REST routes, XML-RPC).
  */
 class McpAuth {
 
-	/** Marks the application passwords minted for Claude connections. */
+	/** Marks the application passwords minted for MCP connector connections. */
 	const APP_ID = '6f1c2a54-7c1e-4d0b-9a57-c1a0de4d3c01';
 
 	const SCOPE        = 'captaincore';
@@ -87,8 +87,9 @@ class McpAuth {
 			'response_types_supported'              => [ 'code' ],
 			'grant_types_supported'                 => [ 'authorization_code' ],
 			'token_endpoint_auth_methods_supported' => [ 'none' ],
-			'code_challenge_methods_supported'      => [ 'S256' ],
-			'client_id_metadata_document_supported' => true,
+			'code_challenge_methods_supported'               => [ 'S256' ],
+			'client_id_metadata_document_supported'          => true,
+			'authorization_response_iss_parameter_supported' => true,
 		];
 	}
 
@@ -121,26 +122,69 @@ class McpAuth {
 	}
 
 	/**
-	 * Where Claude may receive an authorization code: the hosted apps' fixed
-	 * callback, and Claude Code's loopback redirect on any port.
+	 * Where an approved AI client may receive an authorization code: the
+	 * hosted apps' callbacks (Claude, ChatGPT) and local CLI loopback
+	 * redirects (Claude Code, OpenAI Codex, etc.) on any port.
 	 */
 	public static function redirect_allowed( $uri ) {
 		if ( ! is_string( $uri ) || $uri === '' || strlen( $uri ) > 2048 ) {
 			return false;
 		}
-		$allowed = (array) apply_filters( 'captaincore_mcp_redirect_uris', [ 'https://claude.ai/api/mcp/auth_callback' ] );
+		$allowed = (array) apply_filters( 'captaincore_mcp_redirect_uris', [
+			'https://claude.ai/api/mcp/auth_callback',
+			'https://chatgpt.com/connector_platform_oauth_redirect',
+			'https://platform.openai.com/apps-manage/oauth',
+		] );
 		if ( in_array( $uri, $allowed, true ) ) {
 			return true;
 		}
-		return (bool) preg_match( '#^http://(localhost|127\.0\.0\.1)(:\d{1,5})?/callback$#', $uri );
+		if ( preg_match( '#^https://chatgpt\.com/connector/oauth/[A-Za-z0-9_-]+$#', $uri ) ) {
+			return true;
+		}
+		return (bool) preg_match( '#^http://(localhost|127\.0\.0\.1)(:\d{1,5})?/callback(/[A-Za-z0-9_-]+)?$#', $uri );
 	}
 
 	public static function is_loopback( $uri ) {
 		return (bool) preg_match( '#^http://(localhost|127\.0\.0\.1)[:/]#', (string) $uri );
 	}
 
-	public static function client_label( $redirect_uri ) {
-		return self::is_loopback( $redirect_uri ) ? 'Claude Code' : 'Claude';
+	public static function client_label( $redirect_uri, $client_id = '' ) {
+		$host = strtolower( (string) wp_parse_url( (string) $redirect_uri, PHP_URL_HOST ) );
+		if ( $host === 'claude.ai' ) {
+			return 'Claude';
+		}
+		if ( $host === 'chatgpt.com' || $host === 'platform.openai.com' ) {
+			return 'ChatGPT';
+		}
+		if ( self::is_loopback( $redirect_uri ) ) {
+			if ( stripos( (string) $client_id, 'codex' ) !== false ) {
+				return 'Codex';
+			}
+			if ( stripos( (string) $client_id, 'claude' ) !== false ) {
+				return 'Claude Code';
+			}
+			return 'Local AI client';
+		}
+		return 'AI client';
+	}
+
+	/**
+	 * Display label and activity-log slug for the connection that authenticated
+	 * the current MCP request, derived from its application password name.
+	 *
+	 * @return array{label:string,via:string}
+	 */
+	public static function current_client() {
+		$name  = isset( self::$matched_item['name'] ) ? trim( (string) self::$matched_item['name'] ) : '';
+		$label = trim( (string) preg_replace( '/\s+connector$/i', '', $name ) );
+		if ( $label === '' ) {
+			$label = 'AI connector';
+		}
+		$via = trim( (string) preg_replace( '/[^a-z0-9]+/', '-', strtolower( $label ) ), '-' );
+		return [
+			'label' => $label,
+			'via'   => $via !== '' ? $via : 'mcp',
+		];
 	}
 
 	/**
@@ -161,7 +205,7 @@ class McpAuth {
 		if ( $request_id !== '' ) {
 			$pending = preg_match( '/^[a-f0-9]{32}$/', $request_id ) ? get_transient( 'captaincore_mcp_req_' . $request_id ) : false;
 			if ( ! $pending ) {
-				self::render_error( 'This sign-in request has expired. Start again from Claude.' );
+				self::render_error( 'This sign-in request has expired. Start again from your AI app.' );
 			}
 		} else {
 			$pending    = self::validate_authorize_request( wp_unslash( $_GET ) );
@@ -181,7 +225,7 @@ class McpAuth {
 	/**
 	 * Checks an incoming authorization request. A bad client_id or
 	 * redirect_uri ends on an error page - never redirect to an address that
-	 * is not on the allowlist. Everything else is reported back to Claude.
+	 * is not on the allowlist. Everything else is reported back to the client.
 	 */
 	private static function validate_authorize_request( $params ) {
 		$client_id    = isset( $params['client_id'] ) ? (string) $params['client_id'] : '';
@@ -189,10 +233,10 @@ class McpAuth {
 		$state        = isset( $params['state'] ) ? (string) $params['state'] : '';
 
 		if ( $client_id === '' || strlen( $client_id ) > 512 ) {
-			self::render_error( 'This sign-in link is missing its client. Start again from Claude.' );
+			self::render_error( 'This sign-in link is missing its client. Start again from your AI app.' );
 		}
 		if ( ! self::redirect_allowed( $redirect_uri ) ) {
-			self::render_error( 'This sign-in link points somewhere other than Claude, so it was stopped.' );
+			self::render_error( 'This sign-in link points to an unapproved address, so it was stopped.' );
 		}
 		if ( strlen( $state ) > 1024 ) {
 			$state = '';
@@ -216,15 +260,15 @@ class McpAuth {
 	private static function authorize_decision() {
 		$request_id = isset( $_POST['request'] ) ? (string) wp_unslash( $_POST['request'] ) : '';
 		if ( ! preg_match( '/^[a-f0-9]{32}$/', $request_id ) || ! is_user_logged_in() ) {
-			self::render_error( 'This sign-in request has expired. Start again from Claude.' );
+			self::render_error( 'This sign-in request has expired. Start again from your AI app.' );
 		}
 		if ( ! wp_verify_nonce( $_POST['_wpnonce'] ?? '', 'captaincore_mcp_authorize_' . $request_id ) ) {
-			self::render_error( 'This approval form has expired. Start again from Claude.' );
+			self::render_error( 'This approval form has expired. Start again from your AI app.' );
 		}
 		$pending = get_transient( 'captaincore_mcp_req_' . $request_id );
 		delete_transient( 'captaincore_mcp_req_' . $request_id );
 		if ( ! $pending ) {
-			self::render_error( 'This sign-in request has expired. Start again from Claude.' );
+			self::render_error( 'This sign-in request has expired. Start again from your AI app.' );
 		}
 
 		if ( ( $_POST['decision'] ?? '' ) !== 'allow' ) {
@@ -247,8 +291,9 @@ class McpAuth {
 		self::redirect_back( $pending['redirect_uri'], [ 'code' => $code, 'state' => $pending['state'] ] );
 	}
 
-	/** Redirects to an allowlisted redirect_uri with the given query args. */
+	/** Redirects to an allowlisted redirect_uri with RFC 9207 iss and the given query args. */
 	private static function redirect_back( $redirect_uri, $args ) {
+		$args = array_merge( [ 'iss' => self::issuer() ], $args );
 		$args = array_filter( $args, function ( $v ) { return $v !== '' && $v !== null; } );
 		$sep  = strpos( $redirect_uri, '?' ) === false ? '?' : '&';
 		wp_redirect( $redirect_uri . $sep . http_build_query( $args, '', '&', PHP_QUERY_RFC3986 ) );
@@ -259,9 +304,10 @@ class McpAuth {
 		$user       = wp_get_current_user();
 		$is_admin   = ( new User )->is_admin();
 		$site_count = count( (array) ( new Sites )->site_ids() );
+		$label      = self::client_label( $pending['redirect_uri'], $pending['client_id'] ?? '' );
 		$view       = [
-			'title'         => 'Connect ' . self::client_label( $pending['redirect_uri'] ),
-			'client_label'  => self::client_label( $pending['redirect_uri'] ),
+			'title'         => 'Connect ' . $label,
+			'client_label'  => $label,
 			'redirect_host' => (string) wp_parse_url( $pending['redirect_uri'], PHP_URL_HOST ),
 			'loopback'      => self::is_loopback( $pending['redirect_uri'] ),
 			'user_name'     => $user->display_name,
@@ -279,7 +325,7 @@ class McpAuth {
 
 	private static function render_error( $message ) {
 		status_header( 400 );
-		self::render( [ 'title' => 'Connect Claude', 'error' => $message ] );
+		self::render( [ 'title' => 'Connect AI', 'error' => $message ] );
 	}
 
 	private static function render( $view ) {
@@ -323,7 +369,7 @@ class McpAuth {
 			return self::oauth_error( 'invalid_grant', 'Application passwords are not available for this account.' );
 		}
 
-		$name    = self::client_label( $row['redirect_uri'] ) . ' connector';
+		$name    = self::client_label( $row['redirect_uri'], $row['client_id'] ?? '' ) . ' connector';
 		$created = \WP_Application_Passwords::create_new_application_password( $user->ID, [ 'name' => $name, 'app_id' => self::APP_ID ] );
 		if ( is_wp_error( $created ) ) {
 			return self::oauth_error( 'server_error', $created->get_error_message(), 500 );
@@ -344,8 +390,8 @@ class McpAuth {
 
 	/**
 	 * POST /captaincore/v1/oauth/register (RFC 7591). Stateless: the client id
-	 * is not stored, because the redirect allowlist is what binds a code to
-	 * Claude. Rejects any redirect_uri outside that list up front.
+	 * is not stored, because the redirect allowlist is what binds a code to an
+	 * approved AI client. Rejects any redirect_uri outside that list up front.
 	 */
 	public static function register( \WP_REST_Request $request ) {
 		$body = (array) $request->get_json_params();
@@ -355,13 +401,20 @@ class McpAuth {
 		}
 		foreach ( $uris as $uri ) {
 			if ( ! self::redirect_allowed( $uri ) ) {
-				return self::oauth_error( 'invalid_redirect_uri', 'Only Claude redirect addresses are accepted.' );
+				return self::oauth_error( 'invalid_redirect_uri', 'Only approved redirect addresses are accepted.' );
 			}
 		}
+		$client_name = sanitize_text_field( (string) ( $body['client_name'] ?? 'AI client' ) );
+		$prefix      = 'ccmcp-';
+		if ( stripos( $client_name, 'codex' ) !== false ) {
+			$prefix = 'ccmcp-codex-';
+		} elseif ( stripos( $client_name, 'claude' ) !== false ) {
+			$prefix = 'ccmcp-claude-';
+		}
 		return new \WP_REST_Response( [
-			'client_id'                  => 'ccmcp-' . bin2hex( random_bytes( 16 ) ),
+			'client_id'                  => $prefix . bin2hex( random_bytes( 16 ) ),
 			'client_id_issued_at'        => time(),
-			'client_name'                => sanitize_text_field( (string) ( $body['client_name'] ?? 'Claude' ) ),
+			'client_name'                => $client_name,
 			'redirect_uris'              => array_values( $uris ),
 			'grant_types'                => [ 'authorization_code' ],
 			'response_types'             => [ 'code' ],
@@ -419,10 +472,10 @@ class McpAuth {
 		return $response;
 	}
 
-	/** A Claude password authenticates the connector endpoint and nothing else. */
+	/** A connector password authenticates the MCP endpoint and nothing else. */
 	public static function restrict( $error, $user, $item, $password ) {
 		if ( ( $item['app_id'] ?? '' ) === self::APP_ID && ! self::$authenticating ) {
-			$error->add( 'captaincore_mcp_only', 'This application password belongs to a Claude connection and only works with the connector.' );
+			$error->add( 'captaincore_mcp_only', 'This application password belongs to an AI connector and only works with the MCP endpoint.' );
 		}
 	}
 

@@ -1,6 +1,6 @@
 <?php
 /**
- * CaptainCore — the approve page for the Claude connector (McpAuth::authorize).
+ * CaptainCore — the approve page for the AI connector (McpAuth::authorize).
  * Same look as core-login.php. $view comes from McpAuth::render(): either
  * an error message, or the consent details plus the form fields.
  */
@@ -105,7 +105,7 @@ body{font-family:var(--sans);color:var(--ink);display:flex;flex-direction:column
     <div class="ca-note">You are an administrator, so this connection can reach every site <?php echo esc_html( $name ); ?> manages.</div>
 <?php endif; ?>
 <?php if ( $view['loopback'] ) : ?>
-    <div class="ca-note">This request comes from Claude Code on your own computer. Approve it only if you just started it there yourself.</div>
+    <div class="ca-note">This request comes from <?php echo esc_html( $view['client_label'] ); ?> on your own computer. Approve it only if you just started it there yourself.</div>
 <?php endif; ?>
 
     <form method="post" action="<?php echo esc_url( $view['action'] ); ?>" class="ca-actions">

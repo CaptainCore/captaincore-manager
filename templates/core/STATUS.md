@@ -321,8 +321,23 @@ stateless DCR; CIMD is advertised. Redirects are allowlisted to
 `https://claude.ai/api/mcp/auth_callback` plus `http://localhost|127.0.0.1:<any
 port>/callback` (filter `captaincore_mcp_redirect_uris`).
 
-Profile gets a **Claude connector** card (profile.js `mcpVals`): the endpoint
-URL and `claude mcp add --transport http <brand-slug> <url>`, each with Copy.
+Profile gets an **AI connector** card (profile.js `mcpVals`): the endpoint
+URL, `claude mcp add --transport http <brand-slug> <url>` and
+`codex mcp add <brand-slug> --url <url>`, each with Copy.
+
+**ChatGPT + Codex support (2026-12-12).** Opened `McpAuth::redirect_allowed()`
+to ChatGPT (`https://chatgpt.com/connector_platform_oauth_redirect`,
+`https://chatgpt.com/connector/oauth/<id>`,
+`https://platform.openai.com/apps-manage/oauth`) and loopback callbacks with an
+optional callback id suffix (`/callback/<id>` for OpenAI Codex CLI). Added RFC
+9207 issuer identification (`authorization_response_iss_parameter_supported:
+true` in discovery metadata, `iss` parameter on `redirect_back()`). Stateless
+DCR tags Claude/Codex client ids so `client_label()` and the minted application
+password name distinguish Claude, Claude Code, ChatGPT, Codex and other local
+AI clients; `McpAuth::current_client()` feeds `Mcp::run_command()` and
+`Mcp::log_api_call()` so ActivityLog records the real client instead of
+hardcoding Claude. Profile card renamed to **AI connector** with ChatGPT and
+Codex instructions alongside Claude.
 
 Verified locally with curl as a customer (2 sites listed, a foreign site
 refused, a bad verifier / code replay / foreign redirect rejected, the
