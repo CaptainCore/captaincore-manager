@@ -322,22 +322,30 @@ stateless DCR; CIMD is advertised. Redirects are allowlisted to
 port>/callback` (filter `captaincore_mcp_redirect_uris`).
 
 Profile gets an **AI connector** card (profile.js `mcpVals`): the endpoint
-URL, `claude mcp add --transport http <brand-slug> <url>` and
-`codex mcp add <brand-slug> --url <url>`, each with Copy.
+URL plus copyable CLI commands for Claude Code, OpenAI Codex, Gemini CLI and
+Grok Build.
 
-**ChatGPT + Codex support (2026-12-12).** Opened `McpAuth::redirect_allowed()`
+**Multi-client MCP support (2026-12-12).** Opened `McpAuth::redirect_allowed()`
 to ChatGPT (`https://chatgpt.com/connector_platform_oauth_redirect`,
 `https://chatgpt.com/connector/oauth/<id>`,
-`https://platform.openai.com/apps-manage/oauth`) and loopback callbacks with an
-optional callback id suffix (`/callback/<id>` for OpenAI Codex CLI). Added RFC
-9207 issuer identification (`authorization_response_iss_parameter_supported:
-true` in discovery metadata, `iss` parameter on `redirect_back()`). Stateless
-DCR tags Claude/Codex client ids so `client_label()` and the minted application
-password name distinguish Claude, Claude Code, ChatGPT, Codex and other local
-AI clients; `McpAuth::current_client()` feeds `Mcp::run_command()` and
-`Mcp::log_api_call()` so ActivityLog records the real client instead of
-hardcoding Claude. Profile card renamed to **AI connector** with ChatGPT and
-Codex instructions alongside Claude.
+`https://platform.openai.com/apps-manage/oauth`), Google Antigravity
+(`https://antigravity.google/oauth-callback`), Gemini Enterprise / Vertex AI
+(`https://vertexaisearch.cloud.google.com/oauth-redirect`), xAI / Grok
+(`https://console.x.ai/connectors-oauth-exchange-code`), VS Code / Copilot
+(`https://vscode.dev/redirect`, `https://insiders.vscode.dev/redirect`), Cursor
+(`https://www.cursor.com/agents/mcp/oauth/callback`,
+`cursor://anysphere.cursor-mcp/oauth/callback`) and RFC 8252 loopback callbacks
+on any clean path (`localhost`, `127.0.0.1`, `[::1]`) so Gemini CLI
+(`/oauth/callback`), VS Code (`/`), Grok Build, Codex, Cursor and other local
+agents all connect cleanly. Added RFC 9207 issuer identification
+(`authorization_response_iss_parameter_supported: true` in discovery metadata,
+`iss` parameter on `redirect_back()`). Stateless DCR tags client ids so
+`client_label()` and the minted application password name distinguish Claude,
+Claude Code, ChatGPT, Codex, Gemini, Gemini CLI, Antigravity, Grok, Grok Build,
+Cursor, Windsurf and VS Code; `McpAuth::current_client()` feeds
+`Mcp::run_command()` and `Mcp::log_api_call()` so ActivityLog records the real
+client instead of hardcoding Claude. Profile card renamed to **AI connector**
+with CLI commands for Claude Code, Codex, Gemini CLI and Grok Build.
 
 Verified locally with curl as a customer (2 sites listed, a foreign site
 refused, a bad verifier / code replay / foreign redirect rejected, the

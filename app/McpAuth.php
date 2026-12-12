@@ -122,9 +122,11 @@ class McpAuth {
 	}
 
 	/**
-	 * Where an approved AI client may receive an authorization code: the
-	 * hosted apps' callbacks (Claude, ChatGPT) and local CLI loopback
-	 * redirects (Claude Code, OpenAI Codex, etc.) on any port.
+	 * Where an approved AI client may receive an authorization code: hosted
+	 * platform callbacks (Claude, ChatGPT, Antigravity, Gemini, Grok, VS Code,
+	 * Cursor) and RFC 8252 loopback redirects on any port/path for local CLIs
+	 * and IDEs (Claude Code, Codex, Gemini CLI, Grok Build, Cursor, VS Code,
+	 * Windsurf, Zed, etc.).
 	 */
 	public static function redirect_allowed( $uri ) {
 		if ( ! is_string( $uri ) || $uri === '' || strlen( $uri ) > 2048 ) {
@@ -134,6 +136,14 @@ class McpAuth {
 			'https://claude.ai/api/mcp/auth_callback',
 			'https://chatgpt.com/connector_platform_oauth_redirect',
 			'https://platform.openai.com/apps-manage/oauth',
+			'https://antigravity.google/oauth-callback',
+			'https://vertexaisearch.cloud.google.com/oauth-redirect',
+			'https://console.x.ai/connectors-oauth-exchange-code',
+			'https://console.x.ai/connectors-oauth-exchange-code/',
+			'https://vscode.dev/redirect',
+			'https://insiders.vscode.dev/redirect',
+			'https://www.cursor.com/agents/mcp/oauth/callback',
+			'cursor://anysphere.cursor-mcp/oauth/callback',
 		] );
 		if ( in_array( $uri, $allowed, true ) ) {
 			return true;
@@ -141,27 +151,63 @@ class McpAuth {
 		if ( preg_match( '#^https://chatgpt\.com/connector/oauth/[A-Za-z0-9_-]+$#', $uri ) ) {
 			return true;
 		}
-		return (bool) preg_match( '#^http://(localhost|127\.0\.0\.1)(:\d{1,5})?/callback(/[A-Za-z0-9_-]+)?$#', $uri );
+		return strpos( $uri, '..' ) === false
+			&& (bool) preg_match( '#^http://(localhost|127\.0\.0\.1|\[::1\])(:\d{1,5})?(/[A-Za-z0-9._~/-]*)?$#', $uri );
 	}
 
 	public static function is_loopback( $uri ) {
-		return (bool) preg_match( '#^http://(localhost|127\.0\.0\.1)[:/]#', (string) $uri );
+		return (bool) preg_match( '#^http://(localhost|127\.0\.0\.1|\[::1\])([:/]|$)#', (string) $uri );
 	}
 
 	public static function client_label( $redirect_uri, $client_id = '' ) {
-		$host = strtolower( (string) wp_parse_url( (string) $redirect_uri, PHP_URL_HOST ) );
+		$scheme = strtolower( (string) wp_parse_url( (string) $redirect_uri, PHP_URL_SCHEME ) );
+		$host   = strtolower( (string) wp_parse_url( (string) $redirect_uri, PHP_URL_HOST ) );
 		if ( $host === 'claude.ai' ) {
 			return 'Claude';
 		}
 		if ( $host === 'chatgpt.com' || $host === 'platform.openai.com' ) {
 			return 'ChatGPT';
 		}
+		if ( $host === 'antigravity.google' ) {
+			return 'Antigravity';
+		}
+		if ( $host === 'vertexaisearch.cloud.google.com' ) {
+			return 'Gemini';
+		}
+		if ( $host === 'console.x.ai' || $host === 'grok.com' || $host === 'x.ai' ) {
+			return 'Grok';
+		}
+		if ( $host === 'vscode.dev' || $host === 'insiders.vscode.dev' ) {
+			return 'VS Code';
+		}
+		if ( $scheme === 'cursor' || $host === 'www.cursor.com' || $host === 'cursor.com' ) {
+			return 'Cursor';
+		}
 		if ( self::is_loopback( $redirect_uri ) ) {
-			if ( stripos( (string) $client_id, 'codex' ) !== false ) {
+			$cid = strtolower( (string) $client_id );
+			if ( strpos( $cid, 'codex' ) !== false ) {
 				return 'Codex';
 			}
-			if ( stripos( (string) $client_id, 'claude' ) !== false ) {
+			if ( strpos( $cid, 'claude' ) !== false ) {
 				return 'Claude Code';
+			}
+			if ( strpos( $cid, 'gemini' ) !== false ) {
+				return 'Gemini CLI';
+			}
+			if ( strpos( $cid, 'antigravity' ) !== false ) {
+				return 'Antigravity';
+			}
+			if ( strpos( $cid, 'grok' ) !== false ) {
+				return 'Grok Build';
+			}
+			if ( strpos( $cid, 'cursor' ) !== false ) {
+				return 'Cursor';
+			}
+			if ( strpos( $cid, 'windsurf' ) !== false ) {
+				return 'Windsurf';
+			}
+			if ( strpos( $cid, 'vscode' ) !== false || strpos( $cid, 'copilot' ) !== false ) {
+				return 'VS Code';
 			}
 			return 'Local AI client';
 		}
@@ -405,11 +451,25 @@ class McpAuth {
 			}
 		}
 		$client_name = sanitize_text_field( (string) ( $body['client_name'] ?? 'AI client' ) );
+		$lower_name  = strtolower( $client_name );
 		$prefix      = 'ccmcp-';
-		if ( stripos( $client_name, 'codex' ) !== false ) {
-			$prefix = 'ccmcp-codex-';
-		} elseif ( stripos( $client_name, 'claude' ) !== false ) {
-			$prefix = 'ccmcp-claude-';
+		foreach ( [
+			'codex'       => 'ccmcp-codex-',
+			'claude'      => 'ccmcp-claude-',
+			'gemini'      => 'ccmcp-gemini-',
+			'antigravity' => 'ccmcp-antigravity-',
+			'grok'        => 'ccmcp-grok-',
+			'cursor'      => 'ccmcp-cursor-',
+			'windsurf'    => 'ccmcp-windsurf-',
+			'vscode'      => 'ccmcp-vscode-',
+			'vs code'     => 'ccmcp-vscode-',
+			'visual studio' => 'ccmcp-vscode-',
+			'copilot'     => 'ccmcp-vscode-',
+		] as $needle => $tag ) {
+			if ( strpos( $lower_name, $needle ) !== false ) {
+				$prefix = $tag;
+				break;
+			}
 		}
 		return new \WP_REST_Response( [
 			'client_id'                  => $prefix . bin2hex( random_bytes( 16 ) ),

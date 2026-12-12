@@ -200,25 +200,32 @@ Object.assign(Component.prototype, {
   },
 
   // AI connector card: the MCP endpoint URL (app/Mcp.php) and the matching
-  // CLI commands (Claude Code and OpenAI Codex). None hold a secret - each
-  // signs in through /oauth/authorize - so all are plain copy rows. The
-  // server name is the brand slug, so white-label portals don't say CaptainCore.
+  // CLI commands (Claude Code, OpenAI Codex, Gemini CLI and Grok Build). None
+  // hold a secret - each signs in through /oauth/authorize - so all are plain
+  // copy rows. The server name is the brand slug, so white-label portals don't
+  // say CaptainCore.
   mcpVals(s) {
     const boot = window.CC_BOOT || {};
     const url = (boot.restRoot || '/wp-json/') + 'captaincore/v1/mcp';
     const slug = String(boot.name || 'captaincore').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'captaincore';
     const cmd = 'claude mcp add --transport http ' + slug + ' ' + url;
     const codexCmd = 'codex mcp add ' + slug + ' --url ' + url;
+    const geminiCmd = 'gemini mcp add --transport http ' + slug + ' ' + url;
+    const grokCmd = 'grok mcp add --transport http ' + slug + ' ' + url;
     const copy = (text, key) => { try { navigator.clipboard.writeText(text); } catch (e) {}
       this.setState({ copied: key }); clearTimeout(this._ct); this._ct = setTimeout(() => this.setState({ copied: '' }), 1400); };
     return {
-      mcpUrl: url, mcpCmd: cmd, mcpCodexCmd: codexCmd,
+      mcpUrl: url, mcpCmd: cmd, mcpCodexCmd: codexCmd, mcpGeminiCmd: geminiCmd, mcpGrokCmd: grokCmd,
       mcpUrlMark: s.copied === 'mcpurl' ? 'Copied ✓' : 'Copy',
       mcpCmdMark: s.copied === 'mcpcmd' ? 'Copied ✓' : 'Copy',
       mcpCodexMark: s.copied === 'mcpcodex' ? 'Copied ✓' : 'Copy',
+      mcpGeminiMark: s.copied === 'mcpgemini' ? 'Copied ✓' : 'Copy',
+      mcpGrokMark: s.copied === 'mcpgrok' ? 'Copied ✓' : 'Copy',
       copyMcpUrl: () => copy(url, 'mcpurl'),
       copyMcpCmd: () => copy(cmd, 'mcpcmd'),
-      copyMcpCodex: () => copy(codexCmd, 'mcpcodex')
+      copyMcpCodex: () => copy(codexCmd, 'mcpcodex'),
+      copyMcpGemini: () => copy(geminiCmd, 'mcpgemini'),
+      copyMcpGrok: () => copy(grokCmd, 'mcpgrok')
     };
   },
 

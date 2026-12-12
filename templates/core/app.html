@@ -7215,10 +7215,10 @@ button.ccc-edited:hover{color:var(--ink)}
           <div style="margin-top:14px;border:1px solid var(--rule);border-radius:13px;background:var(--paper);overflow:hidden">
             <div style="display:flex;align-items:center;gap:10px;padding:12px 16px;border-bottom:1px solid var(--rule)">
               <h2 style="margin:0;font:600 var(--fs-14) var(--sans)">AI connector</h2>
-              <span style="font:400 var(--fs-12) var(--sans);color:var(--ink-dim)">work on your sites from Claude, ChatGPT, Claude Code and Codex</span>
+              <span style="font:400 var(--fs-12) var(--sans);color:var(--ink-dim)">work on your sites from Claude, ChatGPT, Gemini, Grok and coding agents</span>
             </div>
             <div style="padding:12px 16px;display:flex;flex-direction:column;gap:10px">
-              <span style="font:400 var(--fs-125) var(--sans);color:var(--ink-dim);line-height:1.5">Paste this URL into Claude (Customize → Connectors → Add custom connector) or ChatGPT (Settings → Apps &amp; Connectors → Developer mode → Create, Auth: OAuth), then sign in here and choose Allow. Each connection appears under Application passwords, where Revoke disconnects it.</span>
+              <span style="font:400 var(--fs-125) var(--sans);color:var(--ink-dim);line-height:1.5">Paste this URL into Claude (Customize → Connectors → Add custom connector), ChatGPT (Settings → Apps &amp; Connectors → Developer mode → Create, Auth: OAuth), or any MCP-compatible app, then sign in here and choose Allow. Each connection appears under Application passwords, where Revoke disconnects it.</span>
               <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
                 <span style="font:500 var(--fs-13) var(--mono);background:var(--panel-2);border-radius:7px;padding:6px 12px;word-break:break-all;user-select:all;min-width:0">{{ mcpUrl }}</span>
                 <span onClick="{{ copyMcpUrl }}" style="font:500 var(--fs-12) var(--sans);color:var(--brand-ink);cursor:pointer;border:1px solid var(--rule);border-radius:6px;padding:3px 9px;flex:none" style-hover="border-color:var(--brand)">{{ mcpUrlMark }}</span>
@@ -7232,6 +7232,16 @@ button.ccc-edited:hover{color:var(--ink)}
               <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
                 <span style="font:500 var(--fs-12) var(--mono);background:var(--panel-2);border-radius:7px;padding:6px 12px;word-break:break-all;user-select:all;min-width:0">{{ mcpCodexCmd }}</span>
                 <span onClick="{{ copyMcpCodex }}" style="font:500 var(--fs-12) var(--sans);color:var(--brand-ink);cursor:pointer;border:1px solid var(--rule);border-radius:6px;padding:3px 9px;flex:none" style-hover="border-color:var(--brand)">{{ mcpCodexMark }}</span>
+              </div>
+              <span style="font:400 var(--fs-125) var(--sans);color:var(--ink-dim)">Gemini CLI, in a terminal:</span>
+              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+                <span style="font:500 var(--fs-12) var(--mono);background:var(--panel-2);border-radius:7px;padding:6px 12px;word-break:break-all;user-select:all;min-width:0">{{ mcpGeminiCmd }}</span>
+                <span onClick="{{ copyMcpGemini }}" style="font:500 var(--fs-12) var(--sans);color:var(--brand-ink);cursor:pointer;border:1px solid var(--rule);border-radius:6px;padding:3px 9px;flex:none" style-hover="border-color:var(--brand)">{{ mcpGeminiMark }}</span>
+              </div>
+              <span style="font:400 var(--fs-125) var(--sans);color:var(--ink-dim)">Grok Build, in a terminal:</span>
+              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+                <span style="font:500 var(--fs-12) var(--mono);background:var(--panel-2);border-radius:7px;padding:6px 12px;word-break:break-all;user-select:all;min-width:0">{{ mcpGrokCmd }}</span>
+                <span onClick="{{ copyMcpGrok }}" style="font:500 var(--fs-12) var(--sans);color:var(--brand-ink);cursor:pointer;border:1px solid var(--rule);border-radius:6px;padding:3px 9px;flex:none" style-hover="border-color:var(--brand)">{{ mcpGrokMark }}</span>
               </div>
             </div>
           </div>
