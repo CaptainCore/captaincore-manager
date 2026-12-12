@@ -1,10 +1,13 @@
 // CaptainCore v3 — a site's environments (mixin): Add environment.
-// A site can have any number of environments. Operators add one on one of
+// A site can have any number of environments. Operators can add one on one of
 // our servers (POST /sites/{id}/environments-on-server: a copy of another
 // environment's latest backup, built by the `host site create
-// <id> --environment=<name>` job it returns), whatever hosts the site
-// itself; a Kinsta site's premium environments are linked from Kinsta
-// (POST /sites/{id}/remote-sync, which adds the ones not tracked yet).
+// <id> --environment=<name>` job it returns), whatever hosts the site itself,
+// and link Kinsta's premium environments (POST /sites/{id}/remote-sync).
+// Both operators and customers can create Kinsta's standard Staging
+// environment on a linked Kinsta site that only has Production (same
+// deploy-to-staging build as Deploy → Pull production → staging); customers
+// never see the our-servers form or Kinsta remote-sync.
 
 Object.assign(Component.prototype, {
 
@@ -23,8 +26,10 @@ Object.assign(Component.prototype, {
   openAddEnv() {
     const real = this._detail;
     if (!real || !real.envs) return;
-    this.loadServers();
-    this.setState({ eaOpen: true, eaWhere: this.envCanKinstaStaging(real) ? 'kinsta' : 'ours', eaName: this.envNextName(real), eaServer: '', eaFrom: 'Production', eaCron: false, eaBusy: false, eaLinking: false, eaLinkMsg: '' });
+    const op = this.envIsOp(), canKinsta = this.envCanKinstaStaging(real);
+    if (!op && !canKinsta) return;
+    if (op) this.loadServers();
+    this.setState({ ddOpen: '', eaOpen: true, eaWhere: canKinsta ? 'kinsta' : 'ours', eaName: this.envNextName(real), eaServer: '', eaFrom: 'Production', eaCron: false, eaBusy: false, eaLinking: false, eaLinkMsg: '' });
   },
 
   // A Kinsta site with only production gets Staging from Kinsta itself (the
@@ -33,7 +38,7 @@ Object.assign(Component.prototype, {
   envCanKinstaStaging(real) {
     const site = (real && real.site) || {};
     return site.provider === 'kinsta' && !!site.provider_site_id
-      && !!(real.envs && real.envs.some(e => e.environment === 'Production'))
+      && !!(real.envs && real.envs.some(e => e.environment === 'Production' && (e.host || 'kinsta') === 'kinsta'))
       && !(real.envs || []).some(e => String(e.environment).toLowerCase() === 'staging');
   },
 
@@ -45,6 +50,7 @@ Object.assign(Component.prototype, {
       this.realPullToNewStaging(real);
       return;
     }
+    if (!this.envIsOp()) return;
     const name = (s.eaName || '').trim();
     if (!/^[A-Za-z][A-Za-z0-9]{0,19}$/.test(name)) { this.toast('An environment name is one word of letters and digits, starting with a letter', { kind: 'error' }); return; }
     if ((real.envs || []).some(e => String(e.environment).toLowerCase() === name.toLowerCase())) { this.toast('This site already has a ' + name + ' environment', { kind: 'error' }); return; }
@@ -172,19 +178,21 @@ Object.assign(Component.prototype, {
 
   envAddVals(s) {
     const real = this._detail;
-    const show = this.envIsOp() && !!(real && real.envs && real.site);
+    const op = this.envIsOp();
+    const canKinsta = !!(real && real.envs && real.site) && this.envCanKinstaStaging(real);
+    const show = !!(real && real.envs && real.site) && (op || canKinsta);
     const base = { envAddShow: show, envAddOpenDlg: () => this.openAddEnv() };
     if (!s.eaOpen || !show) return { ...base, eaOpen: false };
-    const servers = this.rsServers();
+    const servers = op ? this.rsServers() : [];
     const picked = servers.find(x => String(x.server_id) === String(s.eaServer)) || servers[0];
     const provider = String(real.site.provider || '');
     const chip = (on) => ({ bd: on ? 'var(--brand)' : 'var(--rule)', bg: on ? 'var(--brand-soft)' : 'var(--paper)', mark: on ? '✓' : '' });
-    const canKinsta = this.envCanKinstaStaging(real);
-    const where = canKinsta && s.eaWhere === 'kinsta' ? 'kinsta' : 'ours';
+    const where = !op ? 'kinsta' : (canKinsta && s.eaWhere === 'kinsta' ? 'kinsta' : 'ours');
     return {
       ...base, eaOpen: true, eaIllo: this.illo('container'),
-      eaHasWhere: canKinsta, eaKinsta: where === 'kinsta', eaOurs: where === 'ours',
-      eaWheres: canKinsta ? [
+      eaHasWhere: op && canKinsta, eaKinsta: where === 'kinsta', eaOurs: op && where === 'ours',
+      eaKinstaSolo: !op && where === 'kinsta',
+      eaWheres: (op && canKinsta) ? [
         { label: 'Staging at Kinsta', desc: 'Kinsta copies production into a new Staging environment. Usually the fastest way.', ...chip(where === 'kinsta'), pick: () => this.setState({ eaWhere: 'kinsta' }) },
         { label: 'On our servers', desc: 'Any name, built from the latest backup of an environment, on one of our servers.', ...chip(where === 'ours'), pick: () => this.setState({ eaWhere: 'ours' }) }
       ] : [],
@@ -198,7 +206,7 @@ Object.assign(Component.prototype, {
         ...chip((s.eaFrom || 'Production') === e.environment), pick: () => this.setState({ eaFrom: e.environment }) })),
       eaCronMark: s.eaCron ? '✓' : '', eaCronBg: s.eaCron ? 'var(--brand)' : 'var(--paper)',
       eaCronToggle: () => this.setState({ eaCron: !s.eaCron }),
-      eaIsKinsta: provider === 'kinsta' && !!real.site.provider_site_id,
+      eaIsKinsta: op && provider === 'kinsta' && !!real.site.provider_site_id,
       eaLinkLabel: s.eaLinking ? 'Checking Kinsta…' : 'Check Kinsta for environments',
       eaLink: () => this.linkHostEnvs(), eaLinkMsg: s.eaLinkMsg || '', eaHasLinkMsg: !!s.eaLinkMsg,
       eaSubmitLabel: where === 'kinsta' ? 'Create staging' : s.eaBusy ? 'Adding…' : 'Add environment',

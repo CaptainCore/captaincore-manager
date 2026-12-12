@@ -10516,10 +10516,10 @@ button.ccc-edited:hover{color:var(--ink)}
     </div>
   </sc-if>
 
-  <!-- ══ Add an environment (operators, environments.js) ══ -->
+  <!-- ══ Add an environment (environments.js) ══ -->
   <sc-if value="{{ eaOpen }}" hint-placeholder-val="{{ false }}">
     <div onClick="{{ eaClose }}" style="position:fixed;inset:0;background:rgb(10 14 22/.45);z-index:72;display:flex;justify-content:center;align-items:flex-start;padding:8vh 20px">
-      <div onClick="{{ stopProp }}" style="width:560px;max-width:calc(100vw - 40px);max-height:84vh;overflow-y:auto;background:var(--paper);border:1px solid var(--rule);border-radius:16px;box-shadow:var(--shadow);animation:ccfade .15s ease">
+      <div onClick="{{ stopProp }}" role="dialog" aria-label="{{ eaTitle }}" style="width:560px;max-width:calc(100vw - 40px);max-height:84vh;overflow-y:auto;background:var(--paper);border:1px solid var(--rule);border-radius:16px;box-shadow:var(--shadow);animation:ccfade .15s ease">
         <div style="display:flex;align-items:center;gap:14px;padding:16px 18px;border-bottom:1px solid var(--rule);background:linear-gradient(135deg,color-mix(in srgb,var(--brand) 7%,var(--paper)),var(--paper) 70%)">
           <div ref="{{ eaIllo }}" style="width:64px;height:48px;flex:none"></div>
           <span style="font:600 var(--fs-15) var(--sans);min-width:0;overflow:hidden;text-overflow:ellipsis">{{ eaTitle }}</span>
@@ -10539,6 +10539,9 @@ button.ccc-edited:hover{color:var(--ink)}
           </sc-if>
           <sc-if value="{{ eaKinsta }}" hint-placeholder-val="{{ false }}">
             <div style="display:flex;flex-direction:column;gap:6px;border:1px solid var(--rule);border-radius:11px;padding:11px 13px;background:var(--panel)">
+              <sc-if value="{{ eaKinstaSolo }}" hint-placeholder-val="{{ false }}">
+                <span style="font:600 var(--fs-13) var(--sans)">Staging at Kinsta</span>
+              </sc-if>
               <span class="cc-meta">Kinsta builds Staging from a copy of production, which can take several minutes. Progress shows in the jobs dock, and the new environment appears here once Kinsta has linked it.</span>
             </div>
           </sc-if>
