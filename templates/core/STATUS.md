@@ -334,15 +334,20 @@ to ChatGPT (`https://chatgpt.com/connector_platform_oauth_redirect`,
 (`https://console.x.ai/connectors-oauth-exchange-code`), VS Code / Copilot
 (`https://vscode.dev/redirect`, `https://insiders.vscode.dev/redirect`), Cursor
 (`https://www.cursor.com/agents/mcp/oauth/callback`,
-`cursor://anysphere.cursor-mcp/oauth/callback`) and RFC 8252 loopback callbacks
+`cursor://anysphere.cursor-mcp/oauth/callback`), OpenCode Console
+(`https://opencode.ai/console/auth/integrations/callback`), Cline
+(`vscode://saoudrizwan.claude-dev/mcp-auth/`,
+`vscode-insiders://saoudrizwan.claude-dev/mcp-auth/`) and RFC 8252 loopback callbacks
 on any clean path (`localhost`, `127.0.0.1`, `[::1]`) so Gemini CLI
-(`/oauth/callback`), VS Code (`/`), Grok Build, Codex, Cursor and other local
+(`/oauth/callback`), VS Code (`/`), Grok Build, Codex, OpenCode, Amp, Kimi,
+Command Code, T3 Code, Cursor, Zed and other local
 agents all connect cleanly. Added RFC 9207 issuer identification
 (`authorization_response_iss_parameter_supported: true` in discovery metadata,
 `iss` parameter on `redirect_back()`). Stateless DCR tags client ids so
 `client_label()` and the minted application password name distinguish Claude,
 Claude Code, ChatGPT, Codex, Gemini, Gemini CLI, Antigravity, Grok, Grok Build,
-Cursor, Windsurf and VS Code; `McpAuth::current_client()` feeds
+Grok Bot, OpenCode, Amp, Kimi, Command Code, T3 Code, Cline, Zed, Cursor,
+Windsurf and VS Code; `McpAuth::current_client()` feeds
 `Mcp::run_command()` and `Mcp::log_api_call()` so ActivityLog records the real
 client instead of hardcoding Claude. Profile card renamed to **AI connector**
 with CLI commands for Claude Code, Codex, Gemini CLI and Grok Build.

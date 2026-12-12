@@ -144,6 +144,9 @@ class McpAuth {
 			'https://insiders.vscode.dev/redirect',
 			'https://www.cursor.com/agents/mcp/oauth/callback',
 			'cursor://anysphere.cursor-mcp/oauth/callback',
+			'https://opencode.ai/console/auth/integrations/callback',
+			'vscode://saoudrizwan.claude-dev/mcp-auth/',
+			'vscode-insiders://saoudrizwan.claude-dev/mcp-auth/',
 		] );
 		if ( in_array( $uri, $allowed, true ) ) {
 			return true;
@@ -183,31 +186,35 @@ class McpAuth {
 		if ( $scheme === 'cursor' || $host === 'www.cursor.com' || $host === 'cursor.com' ) {
 			return 'Cursor';
 		}
+		if ( $host === 'opencode.ai' ) {
+			return 'OpenCode';
+		}
+		if ( ( $scheme === 'vscode' || $scheme === 'vscode-insiders' ) && $host === 'saoudrizwan.claude-dev' ) {
+			return 'Cline';
+		}
 		if ( self::is_loopback( $redirect_uri ) ) {
 			$cid = strtolower( (string) $client_id );
-			if ( strpos( $cid, 'codex' ) !== false ) {
-				return 'Codex';
-			}
-			if ( strpos( $cid, 'claude' ) !== false ) {
-				return 'Claude Code';
-			}
-			if ( strpos( $cid, 'gemini' ) !== false ) {
-				return 'Gemini CLI';
-			}
-			if ( strpos( $cid, 'antigravity' ) !== false ) {
-				return 'Antigravity';
-			}
-			if ( strpos( $cid, 'grok' ) !== false ) {
-				return 'Grok Build';
-			}
-			if ( strpos( $cid, 'cursor' ) !== false ) {
-				return 'Cursor';
-			}
-			if ( strpos( $cid, 'windsurf' ) !== false ) {
-				return 'Windsurf';
-			}
-			if ( strpos( $cid, 'vscode' ) !== false || strpos( $cid, 'copilot' ) !== false ) {
-				return 'VS Code';
+			foreach ( [
+				'/\bcodex\b/'                               => 'Codex',
+				'/\bclaude\b/'                              => 'Claude Code',
+				'/\bgemini\b/'                              => 'Gemini CLI',
+				'/\bantigravity\b/'                         => 'Antigravity',
+				'/\bgrok\s*bot\b|ccmcp-grokbot-/'           => 'Grok Bot',
+				'/\bgrok\b/'                                => 'Grok Build',
+				'/\bopencode\b/'                            => 'OpenCode',
+				'/\bcommand\s*code\b|ccmcp-commandcode-/'   => 'Command Code',
+				'/\bt3\s*code\b|ccmcp-t3code-/'             => 'T3 Code',
+				'/\bkimi\b/'                                => 'Kimi',
+				'/\bamp\b/'                                 => 'Amp',
+				'/\bcline\b/'                               => 'Cline',
+				'/\bzed\b/'                                 => 'Zed',
+				'/\bcursor\b/'                              => 'Cursor',
+				'/\bwindsurf\b/'                            => 'Windsurf',
+				'/\b(vs\s*code|visual\s+studio|copilot)\b/' => 'VS Code',
+			] as $pattern => $label ) {
+				if ( preg_match( $pattern, $cid ) ) {
+					return $label;
+				}
 			}
 			return 'Local AI client';
 		}
@@ -454,19 +461,24 @@ class McpAuth {
 		$lower_name  = strtolower( $client_name );
 		$prefix      = 'ccmcp-';
 		foreach ( [
-			'codex'       => 'ccmcp-codex-',
-			'claude'      => 'ccmcp-claude-',
-			'gemini'      => 'ccmcp-gemini-',
-			'antigravity' => 'ccmcp-antigravity-',
-			'grok'        => 'ccmcp-grok-',
-			'cursor'      => 'ccmcp-cursor-',
-			'windsurf'    => 'ccmcp-windsurf-',
-			'vscode'      => 'ccmcp-vscode-',
-			'vs code'     => 'ccmcp-vscode-',
-			'visual studio' => 'ccmcp-vscode-',
-			'copilot'     => 'ccmcp-vscode-',
-		] as $needle => $tag ) {
-			if ( strpos( $lower_name, $needle ) !== false ) {
+			'/\bcodex\b/'                               => 'ccmcp-codex-',
+			'/\bclaude\b/'                              => 'ccmcp-claude-',
+			'/\bgemini\b/'                              => 'ccmcp-gemini-',
+			'/\bantigravity\b/'                         => 'ccmcp-antigravity-',
+			'/\bgrok\s*bot\b/'                          => 'ccmcp-grokbot-',
+			'/\bgrok\b/'                                => 'ccmcp-grok-',
+			'/\bopencode\b/'                            => 'ccmcp-opencode-',
+			'/\bcommand\s*code\b/'                      => 'ccmcp-commandcode-',
+			'/\bt3\s*code\b/'                           => 'ccmcp-t3code-',
+			'/\bkimi\b/'                                => 'ccmcp-kimi-',
+			'/\bcline\b/'                               => 'ccmcp-cline-',
+			'/\bcursor\b/'                              => 'ccmcp-cursor-',
+			'/\bwindsurf\b/'                            => 'ccmcp-windsurf-',
+			'/\b(vs\s*code|visual\s+studio|copilot)\b/' => 'ccmcp-vscode-',
+			'/\bzed\b/'                                 => 'ccmcp-zed-',
+			'/\bamp\b/'                                 => 'ccmcp-amp-',
+		] as $pattern => $tag ) {
+			if ( preg_match( $pattern, $lower_name ) ) {
 				$prefix = $tag;
 				break;
 			}
