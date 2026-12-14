@@ -731,14 +731,15 @@ class Account {
             $order->set_address( $address, 'billing' );
         }
 
-        $calculated_total = 0;
+        $calculated_total = 0.0;
         $billing_mode = isset( $plan->billing_mode ) ? $plan->billing_mode : 'standard';
+        $plan_price   = is_numeric( $plan->price ?? null ) ? (float) $plan->price : 0.0;
 
         // 4. Add Line Items: Hosting Plan
         if ( $billing_mode === 'per_site' ) {
             // Per Site Billing
             $site_count     = count( $billing_sites );
-            $price_per_site = (float) $plan->price;
+            $price_per_site = $plan_price;
             $plan_total     = $price_per_site * $site_count;
 
             $line_item_id = $order->add_product( get_product( $configurations->woocommerce->hosting_plan ), 1 );
@@ -755,14 +756,14 @@ class Account {
         } else {
             // Standard Billing
             $line_item_id = $order->add_product( get_product( $configurations->woocommerce->hosting_plan ), 1 );
-            $order->get_items()[ $line_item_id ]->set_subtotal( $plan->price );
-            $order->get_items()[ $line_item_id ]->set_total( $plan->price );
+            $order->get_items()[ $line_item_id ]->set_subtotal( $plan_price );
+            $order->get_items()[ $line_item_id ]->set_total( $plan_price );
             
             $details_text = ! empty( $plan->interval ) ? "{$plan->name} - $plan_interval\n\n{$site_names_str}" : "{$plan->name}\n\n{$site_names_str}";
             $order->get_items()[ $line_item_id ]->add_meta_data( "Details", $details_text );
             $order->get_items()[ $line_item_id ]->save();
             
-            $calculated_total = $plan->price;
+            $calculated_total = $plan_price;
         }
 
         // 5. Add Line Items: Maintenance Sites
@@ -794,32 +795,40 @@ class Account {
         // 6. Add Line Items: Addons
         if ( ! empty( $addons ) ) {
             foreach ( $addons as $item ) {
-                $line_item_id = $order->add_product( get_product( $configurations->woocommerce->addons ), $item->quantity );
-                $order->get_items()[ $line_item_id ]->set_subtotal( $item->price * $item->quantity );
-                $order->get_items()[ $line_item_id ]->set_total( $item->price * $item->quantity );
+                $item_price   = is_numeric( $item->price ?? null ) ? (float) $item->price : 0.0;
+                $item_qty     = (int) ( $item->quantity ?? 1 );
+                $item_total   = $item_price * $item_qty;
+                $line_item_id = $order->add_product( get_product( $configurations->woocommerce->addons ), $item_qty );
+                $order->get_items()[ $line_item_id ]->set_subtotal( $item_total );
+                $order->get_items()[ $line_item_id ]->set_total( $item_total );
                 $order->get_items()[ $line_item_id ]->add_meta_data( "Details", $item->name );
                 $order->get_items()[ $line_item_id ]->save();
-                $calculated_total += ( (float) $item->price * (int) $item->quantity );
+                $calculated_total += $item_total;
             }
         }
 
         // 7. Add Line Items: Charges
         if ( ! empty( $plan->charges ) ) {
             foreach ( $plan->charges as $item ) {
-                $line_item_id = $order->add_product( get_product( $configurations->woocommerce->charges ), $item->quantity );
-                $order->get_items()[ $line_item_id ]->set_subtotal( $item->price * $item->quantity );
-                $order->get_items()[ $line_item_id ]->set_total( $item->price * $item->quantity );
+                $item_price   = is_numeric( $item->price ?? null ) ? (float) $item->price : 0.0;
+                $item_qty     = (int) ( $item->quantity ?? 1 );
+                $item_total   = $item_price * $item_qty;
+                $line_item_id = $order->add_product( get_product( $configurations->woocommerce->charges ), $item_qty );
+                $order->get_items()[ $line_item_id ]->set_subtotal( $item_total );
+                $order->get_items()[ $line_item_id ]->set_total( $item_total );
                 $order->get_items()[ $line_item_id ]->add_meta_data( "Details", $item->name );
                 $order->get_items()[ $line_item_id ]->save();
-                $calculated_total += ( $item->price * $item->quantity );
+                $calculated_total += $item_total;
             }
         }
 
         // 8. Add Line Items: Credits
         if ( ! empty( $plan->credits ) ) {
             foreach ( $plan->credits as $item ) {
-                $line_item_id = $order->add_product( get_product( $configurations->woocommerce->credits ), $item->quantity );
-                $credit_amt   = -1 * abs( $item->price * $item->quantity );
+                $item_price   = is_numeric( $item->price ?? null ) ? (float) $item->price : 0.0;
+                $item_qty     = (int) ( $item->quantity ?? 1 );
+                $line_item_id = $order->add_product( get_product( $configurations->woocommerce->credits ), $item_qty );
+                $credit_amt   = -1 * abs( $item_price * $item_qty );
                 $order->get_items()[ $line_item_id ]->set_subtotal( $credit_amt );
                 $order->get_items()[ $line_item_id ]->set_total( $credit_amt );
                 $order->get_items()[ $line_item_id ]->add_meta_data( "Details", $item->name );
@@ -831,7 +840,7 @@ class Account {
         // 9. Add Line Items: Usage Overages (Standard Mode Only)
         if ( $billing_mode !== 'per_site' ) {
             // Sites Overage
-            if ( $plan->usage->sites > $plan->limits->sites ) {
+            if ( (int) ( $plan->usage->sites ?? 0 ) > (int) ( $plan->limits->sites ?? 0 ) ) {
                 $price    = $configurations->usage_pricing->sites->cost;
                 if ( $plan->interval != $configurations->usage_pricing->sites->interval ) {
                     $price = $configurations->usage_pricing->sites->cost / ($configurations->usage_pricing->sites->interval / $plan->interval );
@@ -847,12 +856,12 @@ class Account {
             }
 
             // Storage Overage
-            if ( (int) $plan->usage->storage > ( (int) $plan->limits->storage * 1024 * 1024 * 1024 ) ) {
+            if ( (int) ( $plan->usage->storage ?? 0 ) > ( (int) ( $plan->limits->storage ?? 0 ) * 1024 * 1024 * 1024 ) ) {
                 $price    = $configurations->usage_pricing->storage->cost;
                 if ( $plan->interval != $configurations->usage_pricing->storage->interval ) {
                     $price = $configurations->usage_pricing->storage->cost / ( $configurations->usage_pricing->storage->interval / $plan->interval );
                 }
-                $extra_storage = ( $plan->usage->storage / 1024 / 1024 / 1024 ) - $plan->limits->storage;
+                $extra_storage = ( (float) $plan->usage->storage / 1024 / 1024 / 1024 ) - (float) $plan->limits->storage;
                 $quantity      = ceil ( $extra_storage / $configurations->usage_pricing->storage->quantity );
                 $total         = $price * $quantity;
                 $line_item_id  = $order->add_product( get_product( $configurations->woocommerce->usage ), $quantity );
@@ -864,7 +873,7 @@ class Account {
             }
 
             // Visits Overage
-            if ( $plan->usage->visits > $plan->limits->visits ) {
+            if ( (int) ( $plan->usage->visits ?? 0 ) > (int) ( $plan->limits->visits ?? 0 ) ) {
                 $price     = $configurations->usage_pricing->traffic->cost;
                 if ( $plan->interval != $configurations->usage_pricing->traffic->interval ) {
                     $price = $configurations->usage_pricing->traffic->cost / ( $configurations->usage_pricing->traffic->interval / $plan->interval );

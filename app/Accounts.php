@@ -187,29 +187,35 @@ class Accounts extends DB {
                 // re-generates a fresh order and re-attempts payment every hour, billing
                 // the customer repeatedly. Isolate failures per-account so one bad account
                 // can't abort renewals for everyone else in the batch.
+                $generated_ok = false;
                 try {
                     ( new Account( $account->account_id, true ) )->generate_order();
+                    $generated_ok = true;
                 } catch ( \Throwable $e ) {
                     error_log( "CaptainCore renewal: generate_order() failed for account {$account->account_id} ({$account->name}): " . $e->getMessage() );
                 }
 
                 // Advance next_renewal regardless of payment outcome. A declined card
                 // leaves the order as failed/pending for the customer to pay manually;
-                // it should not trigger another renewal cycle next hour.
+                // it should not trigger another renewal cycle next hour. Only clear
+                // charges/credits when generate_order() finished so a crash cannot
+                // silently erase a customer's remaining credit balance.
                 try {
                     $plan = json_decode( ( new Accounts )->get( $account->account_id )->plan );
                     $plan->next_renewal = date("Y-m-d H:i:s", strtotime( "+{$plan->interval} month", $next_renewal ) );
-                    unset( $plan->charges );
-                    unset( $plan->credits );
-                    if ( ! empty( $plan->over_payment ) ) {
-                        $plan->credits = [
-                            (object) [
-                                "name"     => "Previous credits",
-                                "quantity" => "1",
-                                "price"    => $plan->over_payment
-                            ]
-                        ];
-                        unset( $plan->over_payment );
+                    if ( $generated_ok ) {
+                        unset( $plan->charges );
+                        unset( $plan->credits );
+                        if ( ! empty( $plan->over_payment ) ) {
+                            $plan->credits = [
+                                (object) [
+                                    "name"     => "Previous credits",
+                                    "quantity" => "1",
+                                    "price"    => $plan->over_payment
+                                ]
+                            ];
+                            unset( $plan->over_payment );
+                        }
                     }
                     echo "Next renewal in {$plan->interval} months will be {$plan->next_renewal}\n";
                     self::update( [ "plan" => json_encode( $plan ) ], [ "account_id" => $account->account_id ] );
