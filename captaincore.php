@@ -1734,8 +1734,12 @@ function captaincore_api_func( WP_REST_Request $request ) {
 					if ( in_array( $key, CaptainCore\HostConfigs::MANAGER_DETAILS, true ) && isset( $details->$key ) ) {
 						continue;
 					}
-					// The Manager works these out itself (EmailRoute, in sync-data).
-					if ( $key === 'email_route' || $key === 'email_route_changes' || $key === 'email_route_at' ) {
+					// The Manager works these out itself (EmailRoute, FathomSync, in sync-data).
+					if ( $key === 'email_route' || $key === 'email_route_changes' || $key === 'email_route_at' || $key === 'fathom_state' || $key === 'fathom_repaired_at' ) {
+						continue;
+					}
+					// Manager owns `fathom`; a stale CLI SQLite copy must never overwrite it.
+					if ( $key === 'fathom' && isset( $details->fathom ) ) {
 						continue;
 					}
 					$details->$key = $value;
@@ -1823,8 +1827,12 @@ function captaincore_api_func( WP_REST_Request $request ) {
 					if ( in_array( $key, CaptainCore\HostConfigs::MANAGER_DETAILS, true ) && isset( $details->$key ) ) {
 						continue;
 					}
-					// The Manager works these out itself (EmailRoute, in sync-data).
-					if ( $key === 'email_route' || $key === 'email_route_changes' || $key === 'email_route_at' ) {
+					// The Manager works these out itself (EmailRoute, FathomSync, in sync-data).
+					if ( $key === 'email_route' || $key === 'email_route_changes' || $key === 'email_route_at' || $key === 'fathom_state' || $key === 'fathom_repaired_at' ) {
+						continue;
+					}
+					// Manager owns `fathom`; a stale CLI SQLite copy must never overwrite it.
+					if ( $key === 'fathom' && isset( $details->fathom ) ) {
 						continue;
 					}
 					$details->$key = $value;
@@ -1845,6 +1853,25 @@ function captaincore_api_func( WP_REST_Request $request ) {
 				$details->email_route_changes = CaptainCore\EmailRoute::changes( $email_prev, $email_route, $details->email_route_changes ?? [] );
 				$details->email_route         = $email_route;
 				$details->email_route_at      = time();
+			}
+		}
+
+		// Fathom tracking option drift detection (from `fathom_live` in fetch-site-data).
+		// Auto-repairs empty/missing production codes and staging leaks; opens a signal on
+		// non-empty mismatches or persistent repair failures.
+		$fathom_eval = null;
+		if ( isset( $incoming_details ) && property_exists( $incoming_details, 'fathom_live' ) ) {
+			$prev_fathom_state = (string) ( $details->fathom_state ?? '' );
+			$fathom_eval       = CaptainCore\FathomSync::evaluate(
+				(string) $current_environment->environment,
+				$details->fathom ?? null,
+				$incoming_details->fathom_live,
+				$incoming_details->mu_plugins ?? null,
+				$prev_fathom_state
+			);
+			$details->fathom_state = $fathom_eval['state'];
+			if ( $fathom_eval['repair'] !== null ) {
+				$details->fathom_repaired_at = time();
 			}
 		}
 
@@ -1987,6 +2014,10 @@ function captaincore_api_func( WP_REST_Request $request ) {
 			CaptainCore\MalwareFindings::sync_state( (int) $site_id, $signal_env_id, $signal_env, 'license', CaptainCore\Licenses::to_findings( $licenses ) );
 		}
 
+		if ( $fathom_eval !== null ) {
+			CaptainCore\MalwareFindings::sync_state( (int) $site_id, $signal_env_id, $signal_env, 'fathom', $fathom_eval['findings'] );
+		}
+
 		// A new site address breaks licenses tied to the old one (a development site going
 		// live, a migration). The change is an event: one row per environment that stays
 		// open until someone re-checks the licenses and resolves it.
@@ -2025,6 +2056,9 @@ function captaincore_api_func( WP_REST_Request $request ) {
 			"response"        => "Completed sync-data and cached environments for $site_id",
 			"environment"     => $post->data,
 		];
+		if ( $fathom_eval !== null && $fathom_eval['repair'] !== null ) {
+			$response['fathom_repair'] = $fathom_eval['repair'];
+		}
 	}
 
 	// Store a user-session / privilege snapshot + run delta change-detection (Phase 2).

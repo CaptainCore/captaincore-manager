@@ -293,6 +293,7 @@ class ComposerStaticInit9f7509cc1c55bc410ccf6f05510f2050
         'CaptainCore\\EmailRoute' => __DIR__ . '/../..' . '/app/EmailRoute.php',
         'CaptainCore\\Environments' => __DIR__ . '/../..' . '/app/Environments.php',
         'CaptainCore\\ErrorLogCLI' => __DIR__ . '/../..' . '/app/ErrorLogCLI.php',
+        'CaptainCore\\FathomSync' => __DIR__ . '/../..' . '/app/FathomSync.php',
         'CaptainCore\\GeoIP' => __DIR__ . '/../..' . '/app/GeoIP.php',
         'CaptainCore\\HostConfigs' => __DIR__ . '/../..' . '/app/HostConfigs.php',
         'CaptainCore\\HostingHealth' => __DIR__ . '/../..' . '/app/HostingHealth.php',

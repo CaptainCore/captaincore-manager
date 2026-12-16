@@ -167,6 +167,7 @@ return array(
     'CaptainCore\\EmailRoute' => $baseDir . '/app/EmailRoute.php',
     'CaptainCore\\Environments' => $baseDir . '/app/Environments.php',
     'CaptainCore\\ErrorLogCLI' => $baseDir . '/app/ErrorLogCLI.php',
+    'CaptainCore\\FathomSync' => $baseDir . '/app/FathomSync.php',
     'CaptainCore\\GeoIP' => $baseDir . '/app/GeoIP.php',
     'CaptainCore\\HostConfigs' => $baseDir . '/app/HostConfigs.php',
     'CaptainCore\\HostingHealth' => $baseDir . '/app/HostingHealth.php',
