@@ -13692,6 +13692,17 @@ function captaincore_register_rest_endpoints() {
 		]
 	);
 
+	// A copy of the conversation as a file (ChatExport): ?format=html|md&tz=.
+	register_rest_route(
+		'captaincore/v1', '/chat/conversations/(?P<id>[\d]+)/export', [
+			'methods'             => 'GET',
+			'callback'            => function ( WP_REST_Request $r ) {
+				return CaptainCore\ChatExport::send( get_current_user_id(), (int) $r['id'], (string) $r->get_param( 'format' ), (string) $r->get_param( 'tz' ) );
+			},
+			'permission_callback' => 'captaincore_permission_check',
+		]
+	);
+
 	register_rest_route(
 		'captaincore/v1', '/chat/conversations/(?P<id>[\d]+)/logs', [
 			'methods'             => 'GET',

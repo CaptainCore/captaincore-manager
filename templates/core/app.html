@@ -659,6 +659,7 @@ button.ccc-edited:hover{color:var(--ink)}
 .ccc-pushbtn{display:inline-flex;align-items:center;gap:7px;height:30px;padding:0 12px;border-radius:999px;border:1px solid var(--rule);background:var(--paper);font:500 var(--fs-125) var(--sans);cursor:pointer}
 .ccc-back{display:none;flex:none;width:34px;height:34px;border-radius:8px;border:1px solid var(--rule);background:var(--paper);color:var(--ink);font-size:17px;cursor:pointer}
 .ccc-acticon{display:none}
+.ccc-export{flex:none;height:32px;padding:0 12px;border-radius:8px;border:1px solid var(--rule);background:var(--paper);color:var(--ink);font:500 var(--fs-125) var(--sans);cursor:pointer;white-space:nowrap;display:inline-flex;align-items:center;justify-content:center;gap:6px}
 @media (max-width:760px){
   .ccc-body{grid-template-columns:minmax(0,1fr)}
   .ccc-list,.ccc-main{min-width:0}
@@ -670,6 +671,9 @@ button.ccc-edited:hover{color:var(--ink)}
   /* With the live pill hidden, a toolbar with no tabs or push button (AI Relay) is empty. */
   .ccc-top:not(:has(.cct-switch)):not(:has(.ccc-pushbtn)){display:none}
   .ccc-pushbtn{width:34px;height:34px;padding:0;justify-content:center}
+  .ccc-export{width:34px;padding:0}
+  .ccc-export span{display:none}
+  .ccc-convhead .ccc-export{display:none} /* staff header: no room beside Customer, Close and Snooze */
   .ccc-act[data-icon="1"]{width:34px;padding:0 !important}
   .ccc-act[data-icon="1"] .ccc-actlabel{display:none}
   .ccc-act[data-icon="1"] .ccc-acticon{display:block}
@@ -5272,6 +5276,7 @@ button.ccc-edited:hover{color:var(--ink)}
                   </div>
                   <div style="font:400 var(--fs-12) var(--sans);color:var(--ink-dim);margin-top:2px">{{ supMeta }}</div>
                 </div>
+                <button onClick="{{ chatExportGo }}" class="ccc-export" title="Save a copy of this conversation" aria-label="Export" aria-haspopup="menu"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"></path></svg><span>Export</span></button>
                 <sc-if value="{{ supCanPin }}" hint-placeholder-val="{{ false }}">
                   <button onClick="{{ supPinGo }}" title="{{ supPinTip }}" aria-pressed="{{ supPinned }}" style="flex:none;height:32px;padding:0 12px;border-radius:8px;border:1px solid var(--rule);background:var(--paper);color:var(--ink);font:500 var(--fs-125) var(--sans);cursor:pointer;white-space:nowrap">📌 {{ supPinLabel }}</button>
                 </sc-if>
@@ -5599,6 +5604,7 @@ button.ccc-edited:hover{color:var(--ink)}
                 <div class="ccc-trunc" style="font:400 var(--fs-12) var(--sans);color:var(--ink-dim);margin-top:2px">{{ chatSub }}<sc-if value="{{ chatSrcUrl }}" hint-placeholder-val="{{ false }}"> · <a href="{{ chatSrcUrl }}" target="_blank" rel="noopener noreferrer" title="{{ chatSrcUrl }}" style="color:inherit">from {{ chatSrcLabel }}</a></sc-if></div>
               </div>
               <button onClick="{{ chatSideToggle }}" class="ccc-sidebtn" title="Customer and access">Customer</button>
+              <button onClick="{{ chatExportGo }}" class="ccc-export" title="Save a copy of this conversation" aria-label="Export" aria-haspopup="menu"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"></path></svg><span>Export</span></button>
               <sc-for list="{{ chatActions }}" as="a" hint-placeholder-count="2">
                 <button onClick="{{ a.go }}" title="{{ a.title }}" class="ccc-act" data-icon="{{ a.iconOnly }}" style="height:32px;padding:0 12px;border-radius:8px;border:1px solid {{ a.bd }};background:{{ a.bg }};color:{{ a.fg }};font:500 var(--fs-125) var(--sans);cursor:pointer;white-space:nowrap;display:inline-flex;align-items:center;justify-content:center;gap:6px">
                   <sc-if value="{{ a.clock }}" hint-placeholder-val="{{ false }}"><svg class="ccc-acticon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="13" r="8"></circle><path d="M12 9v4l2 2"></path><path d="M5 3 2 6"></path><path d="m22 6-3-3"></path></svg></sc-if>
@@ -11341,6 +11347,9 @@ button.ccc-edited:hover{color:var(--ink)}
           <sc-if value="{{ chatWThread }}" hint-placeholder-val="{{ false }}">
             <button onClick="{{ chatWResolve }}" class="ccc-tool" title="Mark as resolved" style="width:auto;padding:0 8px;font-size:12.5px">Resolve</button>
           </sc-if>
+        </sc-if>
+        <sc-if value="{{ chatWExport }}" hint-placeholder-val="{{ false }}">
+          <button onClick="{{ chatExportGo }}" class="ccc-tool" title="Save a copy of this conversation" aria-label="Export" aria-haspopup="menu"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"></path></svg></button>
         </sc-if>
         <button onClick="{{ chatWHistory }}" class="ccc-tool" title="View history (full page)"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"></path></svg></button>
         <button onClick="{{ chatToggleWidget }}" class="ccc-tool" title="Close">✕</button>

@@ -144,6 +144,7 @@ return array(
     'CaptainCore\\ChatAttachments' => $baseDir . '/app/ChatAttachments.php',
     'CaptainCore\\ChatCLI' => $baseDir . '/app/ChatCLI.php',
     'CaptainCore\\ChatConversations' => $baseDir . '/app/ChatConversations.php',
+    'CaptainCore\\ChatExport' => $baseDir . '/app/ChatExport.php',
     'CaptainCore\\ChatMessages' => $baseDir . '/app/ChatMessages.php',
     'CaptainCore\\ChatNotify' => $baseDir . '/app/ChatNotify.php',
     'CaptainCore\\ChatParticipants' => $baseDir . '/app/ChatParticipants.php',

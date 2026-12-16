@@ -270,6 +270,7 @@ class ComposerStaticInit9f7509cc1c55bc410ccf6f05510f2050
         'CaptainCore\\ChatAttachments' => __DIR__ . '/../..' . '/app/ChatAttachments.php',
         'CaptainCore\\ChatCLI' => __DIR__ . '/../..' . '/app/ChatCLI.php',
         'CaptainCore\\ChatConversations' => __DIR__ . '/../..' . '/app/ChatConversations.php',
+        'CaptainCore\\ChatExport' => __DIR__ . '/../..' . '/app/ChatExport.php',
         'CaptainCore\\ChatMessages' => __DIR__ . '/../..' . '/app/ChatMessages.php',
         'CaptainCore\\ChatNotify' => __DIR__ . '/../..' . '/app/ChatNotify.php',
         'CaptainCore\\ChatParticipants' => __DIR__ . '/../..' . '/app/ChatParticipants.php',

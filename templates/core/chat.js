@@ -542,6 +542,7 @@ Object.assign(Component.prototype, {
         : { label: relay ? 'Close' : 'Mark as resolved', act: () => this.chatPatch({ status: 'closed' }, relay ? 'Closed' : 'Marked as resolved', x.id) });
       if (relay && x.site_id) items.push({ label: 'Open site', act: () => this.openSite(String(x.site_id)) });
       items.push({ label: 'Copy link', act: () => this.ctxCopy(this.chatLink(x.id), 'link') });
+      items.push(...this.chatExportEntries(x.id));
       return this.openCtxMenu(e, items);
     }
     if ((x.unread || 0) > 0) items.push({ label: 'Mark as read', act: () => this.chatMarkConv(x, false) });
@@ -559,8 +560,48 @@ Object.assign(Component.prototype, {
     if (x.customer_email) items.push({ label: 'Copy email', act: () => this.ctxCopy(x.customer_email, 'email') });
     if (!open && x.customer_user_id) items.push({ label: 'Cc someone on the emails…', act: () => this.chatCcStart() });
     items.push({ label: 'Copy link', act: () => this.ctxCopy(this.chatLink(x.id), 'link') });
+    items.push(...this.chatExportEntries(x.id));
     items.push({ label: 'Delete conversation…', danger: true, act: () => this.chatDeleteConv(x) });
     this.openCtxMenu(e, items);
+  },
+
+  // ── saving a copy (ChatExport) ────────────────────────────────────────
+  // Messages only, whoever saves it: internal notes are never in the file.
+  chatExportEntries(id) {
+    return [
+      { label: 'Export as web page', act: () => this.chatExport(id, 'html') },
+      { label: 'Export as Markdown', act: () => this.chatExport(id, 'md') }
+    ];
+  },
+
+  // The Export button: the menu opens under it, from the keyboard too.
+  chatExportMenu(e) {
+    const c = this._chat;
+    if (!c || !c.id) return;
+    const r = e.currentTarget.getBoundingClientRect();
+    this.openCtxMenu({ preventDefault: () => e.preventDefault(), stopPropagation: () => e.stopPropagation(), clientX: r.left, clientY: r.bottom + 4 }, this.chatExportEntries(c.id));
+  },
+
+  chatExport(id, format) {
+    const boot = window.CC_BOOT || {};
+    let tz = '';
+    try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (e) {}
+    const tid = this.toast('Preparing the export…', { kind: 'loading' });
+    fetch(boot.restRoot + 'captaincore/v1/chat/conversations/' + id + '/export?format=' + format + '&tz=' + encodeURIComponent(tz), { headers: { 'X-WP-Nonce': boot.nonce } })
+      .then(r => {
+        // Never save an error under the conversation's name.
+        const name = /filename="([^"]+)"/.exec(r.headers.get('Content-Disposition') || '');
+        if (!r.ok || !name) throw new Error('export');
+        return r.blob().then(blob => {
+          const a = document.createElement('a');
+          const url = URL.createObjectURL(blob);
+          a.href = url;
+          a.download = name[1];
+          a.click();
+          setTimeout(() => URL.revokeObjectURL(url), 10000);
+          this.updateToast(tid, 'Conversation saved', { kind: 'success' });
+        });
+      }).catch(() => this.updateToast(tid, 'Could not export the conversation', { kind: 'error' }));
   },
 
   // ── deleting (operators; Chat::delete_*) ─────────────────────────────
@@ -3185,6 +3226,7 @@ Object.assign(Component.prototype, {
       chatSideToggle: () => { c.sideOpen = !c.sideOpen; this.setState({}); },
       chatHistory: hist.map(x => ({ subject: x.subject, meta: statusChip(x).label + ' · ' + this.chatAgo(x.last_message_at), go: () => this.chatOpen(x.id), ctx: e => this.chatConvCtx(e, x) })),
       chatHeadCtx: e => this.chatConvCtx(e, conv),
+      chatExportGo: e => this.chatExportMenu(e),
       chatCustCtx: e => this.chatCustCtx(e),
       chatHasHistory: hist.length > 0, chatNoHistory: !!conv && hist.length === 0,
       // Customer widget
@@ -3208,6 +3250,7 @@ Object.assign(Component.prototype, {
       chatWHello: 'Hi ' + (first || 'there') + ' 👋',
       chatWHasRows: rows.length > 0,
       chatWNewHint: c.newDraft && !c.id,
+      chatWExport: wView === 'thread' && !!conv,
       chatWCanResolve: !!(conv && conv.status !== 'closed'),
       chatWResolve: () => this.chatPatch({ status: 'closed' }, 'Marked as resolved'),
       // Customer Support page
