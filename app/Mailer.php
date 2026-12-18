@@ -2316,6 +2316,8 @@ class Mailer {
         $brand_color = $config->colors->primary ?? '#123E8C';
         $to_email    = ! empty( $to_email ) ? $to_email : get_option( 'admin_email' );
         $probe       = ! empty( $recovery->probe ) ? json_decode( $recovery->probe ) : (object) [];
+        $bot_flood   = MonitorRecoveries::detect_bot_flood( ! empty( $recovery->ssh_ok ), $probe );
+        $is_php_only = stripos( (string) ( $recovery->error ?? '' ), 'PHP probe failed' ) === 0;
         $environment = $recovery->environment ?: 'Production';
         $env_label   = strtolower( $environment ) === 'production' ? '' : " ({$environment})";
 
@@ -2325,11 +2327,15 @@ class Mailer {
         if ( $recovery->action === 'restarted' && $recovery->outcome === 'restored' ) {
             $badge   = [ 'Restored', $green ];
             $subject = "Monitor recovery: {$site_name}{$env_label} restored after PHP restart";
-            $intro   = 'The uptime monitor found this site down with its PHP workers saturated, restarted PHP, and the site is answering again.';
+            $intro   = $is_php_only
+                ? 'The uptime monitor found PHP unresponsive on this site (while the cached homepage kept serving 200), restarted PHP, and PHP is answering again.'
+                : 'The uptime monitor found this site down with its PHP workers saturated, restarted PHP, and the site is answering again.';
         } elseif ( $recovery->action === 'restarted' ) {
             $badge   = [ 'Still Down', $red ];
             $subject = "Monitor recovery: {$site_name}{$env_label} still down after PHP restart";
-            $intro   = 'The uptime monitor restarted PHP on this site, but it still was not answering afterwards. It needs a look.';
+            $intro   = $is_php_only
+                ? 'The uptime monitor restarted PHP after the uncached PHP probe failed, but PHP was still unresponsive afterwards. It needs a look.'
+                : 'The uptime monitor restarted PHP on this site, but it still was not answering afterwards. It needs a look.';
         } elseif ( $recovery->action === 'failed' ) {
             $badge   = [ 'Restart Failed', $red ];
             $subject = "Monitor recovery: PHP restart failed for {$site_name}{$env_label}";
@@ -2338,6 +2344,9 @@ class Mailer {
             $badge   = [ 'Not Restarted', $amber ];
             $subject = "Monitor recovery: {$site_name}{$env_label} is down, PHP not restarted";
             $intro   = 'The uptime monitor checked this site after it failed twice in a row. A PHP restart would not help with what it found, so none was attempted.';
+        }
+        if ( $bot_flood ) {
+            $subject .= ' (likely bot flood)';
         }
 
         $row = function( $label, $value, $last = false ) {
@@ -2376,9 +2385,34 @@ class Mailer {
             $oldest      = isset( $probe->fpm_oldest_seconds ) ? (int) $probe->fpm_oldest_seconds : null;
             $probe_rows .= $row( 'Longest running worker', $oldest === null ? '?' : ( $oldest > 0 ? esc_html( human_time_diff( time() - $oldest, time() ) ) : 'None running' ) );
             $probe_rows .= $row( 'Load average', esc_html( ( $probe->load_1 ?? '?' ) . ' / ' . ( $probe->cpus ?? '?' ) . ' CPUs' ) );
-            $probe_rows .= $row( 'PHP-FPM running since', esc_html( $probe->fpm_master_started ?? '?' ), true );
+            $has_traffic = ! empty( $probe->access_sample_count ) && (int) $probe->access_sample_count > 0;
+            $has_wconns  = ! empty( $probe->error_worker_conns ) && (int) $probe->error_worker_conns > 0;
+            $probe_rows .= $row( 'PHP-FPM running since', esc_html( $probe->fpm_master_started ?? '?' ), ! $has_traffic && ! $has_wconns );
+            if ( $has_traffic ) {
+                $rate_txt    = esc_html( ( $probe->access_req_per_sec ?? '0' ) . ' req/s' ) . ' (' . (int) ( $probe->access_unique_ips ?? 0 ) . ' unique IPs)';
+                $probe_rows .= $row( 'Recent traffic', $bot_flood ? "<span style='color: #BF3B2E;'>{$rate_txt}</span>" : $rate_txt );
+                if ( ! empty( $probe->access_top_path ) ) {
+                    $top_txt     = esc_html( $probe->access_top_path ) . ' (' . (int) ( $probe->access_top_path_pct ?? 0 ) . '%)';
+                    $probe_rows .= $row( 'Top path', $top_txt, ! $has_wconns );
+                }
+            }
+            if ( $has_wconns ) {
+                $probe_rows .= $row( 'Nginx worker alerts', "<span style='color: #BF3B2E;'>" . (int) $probe->error_worker_conns . ' worker_connections exhausted</span>', true );
+            }
         } else {
             $probe_rows = $row( 'SSH', "<span style='color: #BF3B2E;'>Could not connect</span>" . ( ! empty( $probe->ssh_error ) ? ' &middot; ' . esc_html( wp_trim_words( $probe->ssh_error, 12 ) ) : '' ), true );
+        }
+
+        $flood_callout = '';
+        if ( $bot_flood ) {
+            $path_hint = ! empty( $bot_flood['top_path'] )
+                ? " and adding a path challenge rule for <code>" . esc_html( $bot_flood['top_path'] ) . "</code>"
+                : '';
+            $flood_callout = "
+                <div style='background-color: #FEF7EC; border: 1px solid #F0D09A; border-radius: 6px; padding: 16px 20px; margin-bottom: 25px; color: #7C4D0E; font-size: 14px; line-height: 1.5;'>
+                    <strong style='display: block; margin-bottom: 4px;'>Likely bot or scraper flood</strong>
+                    " . esc_html( $bot_flood['summary'] ) . ". Restarting PHP alone may not hold while the flood continues. Consider raising Kinsta Bot Protection to <strong>Challenge bots</strong>{$path_hint}.
+                </div>";
         }
 
         if ( $recovery->action === 'restarted' ) {
@@ -2399,6 +2433,7 @@ class Mailer {
                     <div style='display: inline-block; background-color: {$badge[1][0]}; color: {$badge[1][1]}; font-size: 12px; font-weight: 700; padding: 6px 12px; border-radius: 9999px; text-transform: uppercase; letter-spacing: 0.05em;'>{$badge[0]}</div>
                 </div>
                 <p style='margin-bottom: 25px;'>{$intro}</p>
+                {$flood_callout}
                 " . $card( 'Site', $site_rows ) . "
                 " . $card( 'PHP probe', $probe_rows ) . "
                 " . $card( 'Recovery', $action_rows ) . "

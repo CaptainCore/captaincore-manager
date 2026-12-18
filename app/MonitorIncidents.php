@@ -133,10 +133,16 @@ class MonitorIncidents extends DB {
 		foreach ( $rows as $row ) {
 			$row->recovery = null;
 			if ( $row->environment_id ) {
-				$row->recovery = $wpdb->get_row( $wpdb->prepare(
-					"SELECT monitor_recovery_id, action, outcome, reason, created_at, completed_at FROM $recoveries WHERE environment_id = %d AND created_at >= %s ORDER BY monitor_recovery_id DESC LIMIT 1",
+				$rec = $wpdb->get_row( $wpdb->prepare(
+					"SELECT monitor_recovery_id, action, outcome, reason, ssh_ok, probe, created_at, completed_at FROM $recoveries WHERE environment_id = %d AND created_at >= %s ORDER BY monitor_recovery_id DESC LIMIT 1",
 					$row->environment_id, $row->started_at
 				) );
+				if ( $rec ) {
+					$probe_obj      = ! empty( $rec->probe ) ? json_decode( $rec->probe ) : null;
+					$rec->bot_flood = MonitorRecoveries::detect_bot_flood( ! empty( $rec->ssh_ok ), $probe_obj );
+					unset( $rec->probe, $rec->ssh_ok );
+					$row->recovery = $rec;
+				}
 			}
 		}
 		return $rows;

@@ -97,6 +97,60 @@ class MonitorRecoveries extends DB {
 	}
 
 	/**
+	 * Whether the probe's access/error log sample points at a bot or scraper flood
+	 * rather than a wedged PHP process. Restarting PHP alone will not hold while
+	 * an active flood keeps refilling the worker pool.
+	 *
+	 * @param bool   $ssh_ok The probe reached the site.
+	 * @param object $probe  Fields from php-worker-check.
+	 * @return array|null    Structured flood details when detected, null otherwise.
+	 */
+	public static function detect_bot_flood( $ssh_ok, $probe ) {
+		if ( empty( $ssh_ok ) || ! is_object( $probe ) ) {
+			return null;
+		}
+		$sample_count = ( isset( $probe->access_sample_count ) && is_numeric( $probe->access_sample_count ) ) ? (int) $probe->access_sample_count : 0;
+		$req_per_sec  = ( isset( $probe->access_req_per_sec ) && is_numeric( $probe->access_req_per_sec ) ) ? (float) $probe->access_req_per_sec : 0.0;
+		$unique_ips   = ( isset( $probe->access_unique_ips ) && is_numeric( $probe->access_unique_ips ) ) ? (int) $probe->access_unique_ips : 0;
+		$top_path     = isset( $probe->access_top_path ) ? trim( (string) $probe->access_top_path ) : '';
+		$top_path_pct = ( isset( $probe->access_top_path_pct ) && is_numeric( $probe->access_top_path_pct ) ) ? (int) $probe->access_top_path_pct : 0;
+		$err_5xx      = ( isset( $probe->access_5xx_count ) && is_numeric( $probe->access_5xx_count ) ) ? (int) $probe->access_5xx_count : 0;
+		$worker_conns = ( isset( $probe->error_worker_conns ) && is_numeric( $probe->error_worker_conns ) ) ? (int) $probe->error_worker_conns : 0;
+
+		$flood_by_nginx = $worker_conns >= 5;
+		$flood_by_rate  = $req_per_sec >= 10.0 && $sample_count >= 50 && ( $top_path_pct >= 60 || $err_5xx >= 20 || self::pool_saturated( $ssh_ok, $probe ) );
+
+		if ( ! $flood_by_nginx && ! $flood_by_rate ) {
+			return null;
+		}
+
+		$parts = [];
+		if ( $req_per_sec > 0 ) {
+			$parts[] = '~' . number_format( $req_per_sec, 1 ) . ' req/s';
+		}
+		if ( $top_path !== '' && $top_path_pct > 0 ) {
+			$parts[] = "{$top_path_pct}% to {$top_path}";
+		}
+		if ( $unique_ips > 0 ) {
+			$parts[] = "{$unique_ips} unique IPs in last {$sample_count} hits";
+		}
+		if ( $worker_conns > 0 ) {
+			$parts[] = "{$worker_conns} worker_connections alerts";
+		}
+
+		return [
+			'detected'     => true,
+			'req_per_sec'  => $req_per_sec,
+			'unique_ips'   => $unique_ips,
+			'top_path'     => $top_path,
+			'top_path_pct' => $top_path_pct,
+			'err_5xx'      => $err_5xx,
+			'worker_conns' => $worker_conns,
+			'summary'      => 'Likely bot flood (' . implode( ', ', $parts ) . ')',
+		];
+	}
+
+	/**
 	 * Latest attempts across the fleet, newest first.
 	 */
 	public static function latest( $limit = 50, $site_id = 0 ) {

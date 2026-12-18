@@ -1467,10 +1467,14 @@ function captaincore_api_func( WP_REST_Request $request ) {
 		// every child. A static pool always has max children, so only its
 		// socket count counts. See MonitorRecoveries::pool_saturated().
 		$saturated = CaptainCore\MonitorRecoveries::pool_saturated( $ssh_ok, $probe );
+		$bot_flood = CaptainCore\MonitorRecoveries::detect_bot_flood( $ssh_ok, $probe );
+		$worker_conns_exhausted = $ssh_ok && $saturated && ! empty( $probe->error_worker_conns ) && (int) $probe->error_worker_conns > 0;
 		// A restart only helps when PHP is not answering in time: a timeout, a
-		// dropped connection or a gateway error. A 500, 403/404, DNS or TLS
-		// failure gets recorded and emailed, never restarted.
+		// dropped connection or a gateway error (or an upstream 500 caused by
+		// nginx worker_connections exhaustion). A normal 500, 403/404, DNS or
+		// TLS failure gets recorded and emailed, never restarted.
 		$restartable_failure = in_array( $code, [ '502', '503', '504' ], true )
+			|| ( $code === '500' && $worker_conns_exhausted )
 			|| ( in_array( $code, [ '', '0', '000' ], true ) && preg_match( '/timeout|timed out|deadline exceeded|\beof\b|connection reset|broken pipe/i', $error ) );
 
 		$action = 'skipped';
@@ -1501,7 +1505,14 @@ function captaincore_api_func( WP_REST_Request $request ) {
 				// Customers' settings card waits on it like on its own restarts.
 				captaincore_kinsta_op_start( (int) $site_id, (object) [ 'environment' => $env, 'environment_id' => (int) $environment_id ], 'restart', $operation_id, [ 'log' => false ] );
 				$reason       = $ssh_ok ? CaptainCore\MonitorRecoveries::describe_workers( $busy, $max ) . '.' : 'SSH could not reach the site.';
+				if ( $bot_flood ) {
+					$reason .= ' ' . $bot_flood['summary'] . '.';
+				}
 			}
+		}
+
+		if ( $bot_flood && $action !== 'restarted' ) {
+			$reason .= ' ' . $bot_flood['summary'] . '.';
 		}
 
 		$now   = date( 'Y-m-d H:i:s' );
@@ -1546,6 +1557,7 @@ function captaincore_api_func( WP_REST_Request $request ) {
 			"reason"              => $reason,
 			"operation_id"        => $operation_id,
 			"saturated"           => $saturated,
+			"bot_flood"           => $bot_flood,
 		];
 	}
 
@@ -1578,7 +1590,10 @@ function captaincore_api_func( WP_REST_Request $request ) {
 		\CaptainCore\Mailer::send_monitor_recovery_alert( $recovery, $current_site->name, $d->email ?? '' );
 		$workers = $recovery->ssh_ok ? CaptainCore\MonitorRecoveries::describe_workers( $recovery->busy_workers, $recovery->max_workers ) : "SSH could not reach the site";
 		$result  = $restored ? 'The site is answering again.' : 'The site was still down afterwards.';
-		CaptainCore\ProcessLog::insert( "Uptime monitor restarted PHP after {$recovery->failed_checks} failed checks ({$recovery->environment}, {$workers}). {$result}", (int) $site_id, 0 );
+		$finish_probe = ! empty( $recovery->probe ) ? json_decode( $recovery->probe ) : null;
+		$finish_flood = CaptainCore\MonitorRecoveries::detect_bot_flood( ! empty( $recovery->ssh_ok ), $finish_probe );
+		$flood_note   = $finish_flood ? ' ' . $finish_flood['summary'] . '.' : '';
+		CaptainCore\ProcessLog::insert( "Uptime monitor restarted PHP after {$recovery->failed_checks} failed checks ({$recovery->environment}, {$workers}). {$result}{$flood_note}", (int) $site_id, 0 );
 		$response = [ "monitor_recovery_id" => $recovery_id, "outcome" => $recovery->outcome, "operation_status" => $recovery->operation_status ];
 	}
 
