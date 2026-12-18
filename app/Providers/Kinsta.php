@@ -510,11 +510,13 @@ class Kinsta {
         $all    = $site_id ? \CaptainCore\Environments::fetch_environments( $site_id ) : [];
         $map    = [];
         $used   = [];
-        // Environments on our servers are never Kinsta's, but their names
-        // are taken: a premium "Development" beside ours is Development2.
+        // Environments hosted outside Kinsta (our own servers or external SSH
+        // boxes with a per-environment provider) are never Kinsta's, but their
+        // names are taken: a premium "Development" beside ours is Development2.
         $locals = [];
+        $site   = $site_id ? \CaptainCore\Sites::get( (int) $site_id ) : null;
         foreach ( $all as $l ) {
-            if ( (int) ( $l->server_id ?? 0 ) > 0 ) {
+            if ( \CaptainCore\Environments::host( $l, $site ) !== 'kinsta' ) {
                 $used[ strtolower( $l->environment ) ] = true;
             } else {
                 $locals[] = $l;

@@ -25,7 +25,7 @@ Object.assign(Component.prototype, {
   envHostLabel(env, real) {
     const host = (env && env.host) || (real && real.site && real.site.provider) || '';
     if (host === 'captaincore') return (window.CC_BOOT && window.CC_BOOT.name) || 'Our servers';
-    return ({ kinsta: 'Kinsta', rocketdotnet: 'Rocket.net', wpengine: 'WP Engine' })[host] || (host ? host.charAt(0).toUpperCase() + host.slice(1) : '');
+    return ({ kinsta: 'Kinsta', rocketdotnet: 'Rocket.net', wpengine: 'WP Engine', custom: 'External SSH' })[host] || (host ? host.charAt(0).toUpperCase() + host.slice(1) : '');
   },
 
   agoText(ms) {
@@ -45,6 +45,9 @@ Object.assign(Component.prototype, {
     const dot = this.envDot(name);
     const where = this.envHostLabel(curEnv, real) || site.provider || '';
     const facts = e => {
+      if (this.envIsPlain(e)) {
+        return [e.host === 'custom' ? 'External server' : 'Plain HTML', e && e.storage ? this.fmtStorage(e.storage) : ''].filter(Boolean).join(' · ');
+      }
       const php = e && ((e.details && e.details.php_version) || e.php_version);
       return [e && e.core ? 'WordPress ' + e.core : '', php ? 'PHP ' + php : '', e && e.storage ? this.fmtStorage(e.storage) : ''].filter(Boolean).join(' · ');
     };
@@ -234,11 +237,13 @@ Object.assign(Component.prototype, {
     // space its files use (the server reports usage with each health check).
     if (this.envIsPlain(e)) {
       const op = (window.CC_BOOT || {}).dcRole === 'operator';
+      const hasHosting = op && e.host === 'captaincore';
+      const isCustom = e.host === 'custom';
       const u = d.usage && d.usage.files && Number(d.usage.files.limit) > 0 ? d.usage.files : null;
       const storage = u
-        ? card('Storage', this.fmtBytes(Number(u.used)), 'of ' + this.fmtBytes(Number(u.limit)) + ' for files', Number(u.used) / Number(u.limit) > 0.85 ? WARN : DIM, op ? 'hosting' : null)
-        : card('Storage', e.storage ? this.fmtStorage(e.storage) : '—', 'Files on the server', DIM, op ? 'hosting' : null);
-      return { hCards: [uptime, backup, card('Site', 'Plain HTML', 'No WordPress or database', DIM, op ? 'hosting' : null), storage, vis] };
+        ? card('Storage', this.fmtBytes(Number(u.used)), 'of ' + this.fmtBytes(Number(u.limit)) + ' for files', Number(u.used) / Number(u.limit) > 0.85 ? WARN : DIM, hasHosting ? 'hosting' : null)
+        : card('Storage', e.storage ? this.fmtStorage(e.storage) : '—', 'Files on the server', DIM, hasHosting ? 'hosting' : null);
+      return { hCards: [uptime, backup, card('Site', isCustom ? 'External server' : 'Plain HTML', isCustom ? 'Files over SSH, no WordPress' : 'No WordPress or database', DIM, hasHosting ? 'hosting' : null), storage, vis] };
     }
     const em = this.emailCardVals(d, card, OK, WARN, BAD, DIM, real, e.environment || this.state.env);
     return Object.assign({ hCards: em.card ? [uptime, backup, updates, wp, em.card, vis] : [uptime, backup, updates, wp, vis] }, em.vals);

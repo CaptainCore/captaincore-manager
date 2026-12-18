@@ -33,12 +33,24 @@ class Environments extends DB {
 
     /**
      * Who hosts an environment: "captaincore" when it runs on one of our
-     * servers (server_id), else the site's provider. One site can mix them:
-     * Production and Staging at Kinsta, Development on our servers.
+     * servers (server_id), an explicit per-environment provider stored in
+     * details.provider (e.g. "custom" for a standalone SSH server), else the
+     * site's provider. One site can mix them: Production at Kinsta,
+     * Development on our servers, Realtime on a DigitalOcean droplet.
      */
     public static function host( $environment, $site = null ) {
         if ( (int) ( $environment->server_id ?? 0 ) > 0 ) {
             return 'captaincore';
+        }
+        $details = $environment->details ?? null;
+        if ( is_string( $details ) && $details !== '' ) {
+            $details = json_decode( $details );
+        }
+        if ( is_object( $details ) && ! empty( $details->provider ) && is_string( $details->provider ) ) {
+            return strtolower( trim( $details->provider ) );
+        }
+        if ( is_array( $details ) && ! empty( $details['provider'] ) && is_string( $details['provider'] ) ) {
+            return strtolower( trim( $details['provider'] ) );
         }
         $site = $site ?: Sites::get( (int) ( $environment->site_id ?? 0 ) );
         return $site ? (string) $site->provider : '';

@@ -671,12 +671,13 @@ class Site {
 
             if ( ! isset( $remote_by_label[ $local_env->environment ] ) ) {
                 // Only non-Production environments hosted at the site's provider
-                // (never self-hosted server_id > 0, never Production, never when
-                // the provider response didn't positively include Production)
+                // (never self-hosted server_id > 0, never external SSH environments
+                // with a per-environment provider override, never Production, never
+                // when the provider response didn't positively include Production)
                 // are eligible for missing-environment tracking and pruning.
                 $eligible_for_prune = $has_remote_production
                     && strcasecmp( (string) $local_env->environment, 'Production' ) !== 0
-                    && (int) ( $local_env->server_id ?? 0 ) === 0;
+                    && Environments::host( $local_env, $site ) === (string) $site->provider;
 
                 if ( ! $eligible_for_prune ) {
                     $result['warnings'][] = "Local '{$local_env->environment}' environment has no match on {$site->provider}";
@@ -1600,6 +1601,19 @@ class Site {
 
         $time_now    = date( "Y-m-d H:i:s" );
         $protocol    = in_array( $fields['protocol'] ?? '', [ 'sftp', 'ssh', 'ftp' ], true ) ? $fields['protocol'] : 'sftp';
+        $env_details = [];
+        $provider    = strtolower( trim( (string) ( $fields['provider'] ?? '' ) ) );
+        if ( $provider !== '' && preg_match( '/^[a-z][a-z0-9_-]{0,29}$/', $provider ) ) {
+            $env_details['provider'] = $provider;
+        }
+        $start = strtolower( trim( (string) ( $fields['start'] ?? '' ) ) );
+        if ( $start === 'plain' ) {
+            $env_details['start'] = 'plain';
+        }
+        $updates_enabled = array_key_exists( 'updates_enabled', $fields ) && $fields['updates_enabled'] !== '' && $fields['updates_enabled'] !== null
+            ? ( intval( $fields['updates_enabled'] ) ? 1 : 0 )
+            : ( $start === 'plain' ? 0 : 1 );
+        $home_url = trim( (string) ( $fields['home_url'] ?? '' ) );
         $environment = [
             'site_id'                 => $this->site_id,
             'created_at'              => $time_now,
@@ -1611,6 +1625,7 @@ class Site {
             'protocol'                => $protocol,
             'port'                    => preg_replace( '/[^0-9]/', '', (string) ( $fields['port'] ?? '' ) ),
             'home_directory'          => (string) ( $fields['home_directory'] ?? '' ),
+            'home_url'                => $home_url,
             'database_username'       => (string) ( $fields['database_username'] ?? '' ),
             'database_password'       => (string) ( $fields['database_password'] ?? '' ),
             'offload_enabled'         => '',
@@ -1619,10 +1634,13 @@ class Site {
             'offload_bucket'          => '',
             'offload_path'            => '',
             'monitor_enabled'         => 0,
-            'updates_enabled'         => 1,
+            'updates_enabled'         => $updates_enabled,
             'updates_exclude_plugins' => '',
             'updates_exclude_themes'  => '',
         ];
+        if ( ! empty( $env_details ) ) {
+            $environment['details'] = wp_json_encode( $env_details );
+        }
         $environment_id = ( new Environments )->insert( $environment );
 
         Sites::update_environments_cache( $this->site_id );
@@ -1758,9 +1776,10 @@ class Site {
             // else the site's provider. A Kinsta site's Development can be ours.
             $host              = Environments::host( $environment, $site );
             $environment->host = $host;
-            // Our own servers take SSH as the site user on the container's port.
-            if ( in_array( $host, [ 'kinsta', 'rocketdotnet', 'captaincore' ], true ) && ( $host !== 'captaincore' || (int) ( $environment->server_id ?? 0 ) > 0 ) ) {
-                $environment->ssh = "ssh {$environment->username}@{$environment->address} -p {$environment->port}";
+            // Our own servers and external SSH environments take direct SSH commands.
+            if ( in_array( $host, [ 'kinsta', 'rocketdotnet', 'captaincore', 'custom' ], true ) && ( $host !== 'captaincore' || (int) ( $environment->server_id ?? 0 ) > 0 ) ) {
+                $port_part        = $environment->port !== '' ? " -p {$environment->port}" : '';
+                $environment->ssh = "ssh {$environment->username}@{$environment->address}{$port_part}";
             }
             if ( $host == 'kinsta' and $environment->database_username ) {
                 $address_array = explode( ".", $environment->address );

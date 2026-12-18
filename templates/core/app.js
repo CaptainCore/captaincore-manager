@@ -2730,8 +2730,8 @@ class Component extends DCLogic {
         this.runJob('grant-access', v + ' → ' + site.name); },
       ...this.computeShareDialog(real, s, site),
       ...(this.kinstaAccessVals ? this.kinstaAccessVals(real, s) : { kaShow: false, kaOpen: false }),
-      // Not for an environment on our servers (a Kinsta site's Development, say): no phpMyAdmin there.
-      showPma: (!!(real && real.site && ['kinsta', 'rocketdotnet'].includes(real.site.provider)) && !(this.siteSettingsHost && this.siteSettingsHost(real, s) === 'captaincore')) || (!real && !window.CC_BOOT),
+      // Not for an environment on our servers or an external SSH box (a Kinsta site's Development or Realtime, say): no phpMyAdmin there.
+      showPma: (!!(real && real.site && ['kinsta', 'rocketdotnet'].includes((curEnv && curEnv.host) || real.site.provider))) || (!real && !window.CC_BOOT),
       openPma: () => { if (real) this.realPhpMyAdmin(real, s); },
       akpBg: s.addonKind === 'plugins' ? 'var(--panel-2)' : 'transparent', akpFg: s.addonKind === 'plugins' ? 'var(--ink)' : 'var(--ink-dim)',
       aktBg: s.addonKind === 'themes' ? 'var(--panel-2)' : 'transparent', aktFg: s.addonKind === 'themes' ? 'var(--ink)' : 'var(--ink-dim)',

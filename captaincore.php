@@ -4314,7 +4314,7 @@ function captaincore_site_environment_update_func( WP_REST_Request $request ) {
 	// written. Passwords are taken raw (sanitize_text_field would mangle
 	// legitimate characters); the rest get standard sanitization.
 	$update = [];
-	foreach ( [ 'address', 'home_directory', 'username', 'database_username' ] as $field ) {
+	foreach ( [ 'address', 'home_directory', 'home_url', 'username', 'database_username' ] as $field ) {
 		$value = $request->get_param( $field );
 		if ( $value !== null ) {
 			$update[ $field ] = sanitize_text_field( (string) $value );
@@ -4333,6 +4333,32 @@ function captaincore_site_environment_update_func( WP_REST_Request $request ) {
 	$port = $request->get_param( 'port' );
 	if ( $port !== null ) {
 		$update['port'] = preg_replace( '/[^0-9]/', '', (string) $port );
+	}
+	$provider = $request->get_param( 'provider' );
+	$start    = $request->get_param( 'start' );
+	if ( $provider !== null || $start !== null ) {
+		$env_row     = ( new CaptainCore\Environments )->get( $env_id );
+		$env_details = ( $env_row && ! empty( $env_row->details ) ) ? json_decode( $env_row->details, true ) : [];
+		if ( ! is_array( $env_details ) ) {
+			$env_details = [];
+		}
+		if ( $provider !== null ) {
+			$p = strtolower( trim( sanitize_text_field( (string) $provider ) ) );
+			if ( $p === '' ) {
+				unset( $env_details['provider'] );
+			} elseif ( preg_match( '/^[a-z][a-z0-9_-]{0,29}$/', $p ) ) {
+				$env_details['provider'] = $p;
+			}
+		}
+		if ( $start !== null ) {
+			$st = strtolower( trim( sanitize_text_field( (string) $start ) ) );
+			if ( $st === 'plain' ) {
+				$env_details['start'] = 'plain';
+			} elseif ( $st === '' || $st === 'wordpress' ) {
+				unset( $env_details['start'] );
+			}
+		}
+		$update['details'] = wp_json_encode( $env_details );
 	}
 	if ( empty( $update ) ) {
 		return new WP_Error( 'nothing_to_update', 'No recognized fields in payload', [ 'status' => 400 ] );
@@ -4353,8 +4379,11 @@ function captaincore_site_environment_create_func( WP_REST_Request $request ) {
 	// Passwords are taken raw — sanitize_text_field mangles legitimate
 	// characters — matching captaincore_site_environment_update_func.
 	$fields = [];
-	foreach ( [ 'environment', 'address', 'home_directory', 'username', 'database_username', 'protocol', 'port' ] as $field ) {
+	foreach ( [ 'environment', 'address', 'home_directory', 'home_url', 'username', 'database_username', 'protocol', 'port', 'provider', 'start' ] as $field ) {
 		$fields[ $field ] = sanitize_text_field( (string) $request->get_param( $field ) );
+	}
+	if ( $request->get_param( 'updates_enabled' ) !== null ) {
+		$fields['updates_enabled'] = $request->get_param( 'updates_enabled' );
 	}
 	foreach ( [ 'password', 'database_password' ] as $field ) {
 		$fields[ $field ] = (string) $request->get_param( $field );
@@ -8157,9 +8186,10 @@ function captaincore_site_settings_target( $request ) {
 	if ( ! $env ) {
 		return new WP_Error( 'not_found', 'Environment not found.', [ 'status' => 404 ] );
 	}
-	if ( (int) $env->server_id > 0 ) {
+	$host = CaptainCore\Environments::host( $env, $site );
+	if ( $host === 'captaincore' && (int) $env->server_id > 0 ) {
 		$host = 'captaincore';
-	} elseif ( $site->provider === 'kinsta' && ! empty( $site->provider_site_id ) ) {
+	} elseif ( $host === 'kinsta' && ! empty( $site->provider_site_id ) ) {
 		$host = 'kinsta';
 	} else {
 		return new WP_Error( 'not_supported', 'These settings are not available for this host.', [ 'status' => 400 ] );
@@ -8399,7 +8429,7 @@ function captaincore_environment_deploy_plan( $site, $from_env, $to_env ) {
 	// A plain site (HTML files, no WordPress) has nothing to copy, and a copy
 	// onto one would replace its pages with WordPress.
 	foreach ( [ $from_env, $to_env ] as $e ) {
-		if ( (int) $e->server_id > 0 && CaptainCore\HostConfigs::stack( $e ) === 'plain' ) {
+		if ( CaptainCore\HostConfigs::stack( $e ) === 'plain' ) {
 			return 'plain';
 		}
 	}

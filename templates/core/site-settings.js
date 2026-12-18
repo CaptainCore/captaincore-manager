@@ -13,9 +13,9 @@ Object.assign(Component.prototype, {
     if (!real || !real.site || !real.envs) return '';
     const envRow = real.envs.find(e => e.environment === (s.env || 'Production'));
     if (!envRow) return '';
-    const own = envRow.host ? envRow.host === 'captaincore' : real.site.provider === 'captaincore';
-    if (own) return 'captaincore';
-    return real.site.provider === 'kinsta' && real.site.provider_site_id ? 'kinsta' : '';
+    const host = envRow.host || real.site.provider || '';
+    if (host === 'captaincore') return 'captaincore';
+    return host === 'kinsta' && real.site.provider_site_id ? 'kinsta' : '';
   },
 
   siteSettingsKey() {

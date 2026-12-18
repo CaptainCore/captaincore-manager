@@ -29,7 +29,12 @@ Object.assign(Component.prototype, {
     const op = this.envIsOp(), canKinsta = this.envCanKinstaStaging(real);
     if (!op && !canKinsta) return;
     if (op) this.loadServers();
-    this.setState({ ddOpen: '', eaOpen: true, eaWhere: canKinsta ? 'kinsta' : 'ours', eaName: this.envNextName(real), eaServer: '', eaFrom: 'Production', eaCron: false, eaBusy: false, eaLinking: false, eaLinkMsg: '' });
+    this.setState({
+      ddOpen: '', eaOpen: true, eaWhere: canKinsta ? 'kinsta' : 'ours',
+      eaName: this.envNextName(real), eaServer: '', eaFrom: 'Production', eaCron: false,
+      eaExtName: '', eaExtAddr: '', eaExtPort: '22', eaExtUser: '', eaExtPass: '', eaExtDir: '', eaExtUrl: '', eaExtPlain: true,
+      eaBusy: false, eaLinking: false, eaLinkMsg: ''
+    });
   },
 
   // A Kinsta site with only production gets Staging from Kinsta itself (the
@@ -51,6 +56,46 @@ Object.assign(Component.prototype, {
       return;
     }
     if (!this.envIsOp()) return;
+    if (s.eaWhere === 'external') {
+      const name = (s.eaExtName || '').trim();
+      if (!/^[A-Za-z][A-Za-z0-9]{0,19}$/.test(name)) { this.toast('An environment name is one word of letters and digits, starting with a letter', { kind: 'error' }); return; }
+      if (['both', 'all'].includes(name.toLowerCase())) { this.toast(name + ' is reserved by the CLI', { kind: 'error' }); return; }
+      if ((real.envs || []).some(e => String(e.environment).toLowerCase() === name.toLowerCase())) { this.toast('This site already has a ' + name + ' environment', { kind: 'error' }); return; }
+      const address = (s.eaExtAddr || '').trim();
+      const username = (s.eaExtUser || '').trim();
+      if (!address || !username) { this.toast('Server address and SSH username are required', { kind: 'error' }); return; }
+      const siteId = real.siteId, siteName = (real.site && real.site.name) || '';
+      this.setState({ eaBusy: true });
+      const tid = this.toast('Connecting ' + name + ' to ' + siteName + '…', { kind: 'loading' });
+      this.api('/sites/' + siteId + '/environments', {
+        method: 'POST',
+        body: {
+          environment: name,
+          address,
+          port: (s.eaExtPort || '22').trim() || '22',
+          username,
+          password: s.eaExtPass || '',
+          protocol: 'sftp',
+          home_directory: (s.eaExtDir || '').trim(),
+          home_url: (s.eaExtUrl || '').trim(),
+          provider: 'custom',
+          start: s.eaExtPlain ? 'plain' : '',
+          updates_enabled: s.eaExtPlain ? 0 : 1
+        }
+      }).then(res => {
+        if (!res || res.code || !res.environment_id) throw new Error((res && res.message) || 'Could not add the environment');
+        const created = (res.environments || []).find(e => String(e.environment_id) === String(res.environment_id));
+        const envName = (created && created.environment) || name;
+        this.updateToast(tid, envName + ' connected to ' + siteName, { kind: 'success', timeout: 5000 });
+        this.setState({ eaOpen: false, eaBusy: false, env: envName });
+        this._detail = null;
+        this.loadSiteDetail(siteId);
+      }).catch(e => {
+        this.setState({ eaBusy: false });
+        this.updateToast(tid, (e && e.message) || 'Could not add the environment', { kind: 'error', timeout: 8000 });
+      });
+      return;
+    }
     const name = (s.eaName || '').trim();
     if (!/^[A-Za-z][A-Za-z0-9]{0,19}$/.test(name)) { this.toast('An environment name is one word of letters and digits, starting with a letter', { kind: 'error' }); return; }
     if ((real.envs || []).some(e => String(e.environment).toLowerCase() === name.toLowerCase())) { this.toast('This site already has a ' + name + ' environment', { kind: 'error' }); return; }
@@ -144,7 +189,7 @@ Object.assign(Component.prototype, {
     if (!s.edOpen || !show) return { ...base, edOpen: false };
     const plan = this.envDeployPlan(real, s.edFrom, s.edTo);
     const provider = (real.site && real.site.provider) || '';
-    const where = e => e.host === 'captaincore' ? 'on our servers' : (e.host || provider);
+    const where = e => e.host === 'captaincore' ? 'on our servers' : e.host === 'custom' ? 'external SSH' : (e.host || provider);
     const chip = on => ({ bd: on ? 'var(--brand)' : 'var(--rule)', bg: on ? 'var(--brand-soft)' : 'var(--paper)', mark: on ? '✓' : '' });
     const pick = (key, name) => () => this.setState(st => {
       const next = { [key]: name };
@@ -187,29 +232,42 @@ Object.assign(Component.prototype, {
     const picked = servers.find(x => String(x.server_id) === String(s.eaServer)) || servers[0];
     const provider = String(real.site.provider || '');
     const chip = (on) => ({ bd: on ? 'var(--brand)' : 'var(--rule)', bg: on ? 'var(--brand-soft)' : 'var(--paper)', mark: on ? '✓' : '' });
-    const where = !op ? 'kinsta' : (canKinsta && s.eaWhere === 'kinsta' ? 'kinsta' : 'ours');
+    const where = !op ? 'kinsta' : (s.eaWhere === 'external' ? 'external' : (canKinsta && s.eaWhere === 'kinsta' ? 'kinsta' : 'ours'));
+    const wheres = op ? [
+      ...(canKinsta ? [{ label: 'Staging at Kinsta', desc: 'Kinsta copies production into a new Staging environment. Usually the fastest way.', ...chip(where === 'kinsta'), pick: () => this.setState({ eaWhere: 'kinsta' }) }] : []),
+      { label: 'On our servers', desc: 'Any name, built from the latest backup of an environment, on one of our servers.', ...chip(where === 'ours'), pick: () => this.setState({ eaWhere: 'ours' }) },
+      { label: 'External server (SSH)', desc: 'Link a VPS or custom server for nightly backups and SSH access.', ...chip(where === 'external'), pick: () => this.setState({ eaWhere: 'external' }) }
+    ] : [];
+    const copyFroms = (real.envs || []).filter(e => e.environment && !this.envIsPlain(e));
     return {
       ...base, eaOpen: true, eaIllo: this.illo('container'),
-      eaHasWhere: op && canKinsta, eaKinsta: where === 'kinsta', eaOurs: op && where === 'ours',
+      eaHasWhere: wheres.length > 1, eaKinsta: where === 'kinsta', eaOurs: op && where === 'ours', eaExternal: op && where === 'external',
       eaKinstaSolo: !op && where === 'kinsta',
-      eaWheres: (op && canKinsta) ? [
-        { label: 'Staging at Kinsta', desc: 'Kinsta copies production into a new Staging environment. Usually the fastest way.', ...chip(where === 'kinsta'), pick: () => this.setState({ eaWhere: 'kinsta' }) },
-        { label: 'On our servers', desc: 'Any name, built from the latest backup of an environment, on one of our servers.', ...chip(where === 'ours'), pick: () => this.setState({ eaWhere: 'ours' }) }
-      ] : [],
+      eaWheres: wheres,
       eaTitle: 'Add an environment to ' + (real.site.name || 'this site'),
       eaName: s.eaName || '', onEaName: e => this.setState({ eaName: e.target.value }),
       eaNameHint: 'One word: Development, Testing, Dev2. Gets its own temporary address, container, SSH port and database.',
+      eaExtName: s.eaExtName || '', onEaExtName: e => this.setState({ eaExtName: e.target.value }),
+      eaExtAddr: s.eaExtAddr || '', onEaExtAddr: e => this.setState({ eaExtAddr: e.target.value }),
+      eaExtPort: s.eaExtPort || '22', onEaExtPort: e => this.setState({ eaExtPort: e.target.value }),
+      eaExtUser: s.eaExtUser || '', onEaExtUser: e => this.setState({ eaExtUser: e.target.value }),
+      eaExtPass: s.eaExtPass || '', onEaExtPass: e => this.setState({ eaExtPass: e.target.value }),
+      eaExtDir: s.eaExtDir || '', onEaExtDir: e => this.setState({ eaExtDir: e.target.value }),
+      eaExtUrl: s.eaExtUrl || '', onEaExtUrl: e => this.setState({ eaExtUrl: e.target.value }),
+      eaExtPlainMark: s.eaExtPlain ? '✓' : '', eaExtPlainBg: s.eaExtPlain ? 'var(--brand)' : 'var(--paper)',
+      eaExtPlainToggle: () => this.setState({ eaExtPlain: !s.eaExtPlain }),
       eaLoading: !this._srv, eaNoServers: !!this._srv && servers.length === 0,
       eaServers: servers.map(x => ({ label: x.name, desc: (x.sites || 0) + ' sites · ' + (x.address || ''), ...chip(picked && picked.server_id === x.server_id),
         pick: () => this.setState({ eaServer: x.server_id }) })),
-      eaFroms: (real.envs || []).filter(e => e.environment).map(e => ({ label: e.environment, desc: e.host === 'captaincore' ? 'on our servers' : (e.host || provider),
+      eaFroms: copyFroms.map(e => ({ label: e.environment, desc: e.host === 'captaincore' ? 'on our servers' : e.host === 'custom' ? 'external SSH' : (e.host || provider),
         ...chip((s.eaFrom || 'Production') === e.environment), pick: () => this.setState({ eaFrom: e.environment }) })),
       eaCronMark: s.eaCron ? '✓' : '', eaCronBg: s.eaCron ? 'var(--brand)' : 'var(--paper)',
       eaCronToggle: () => this.setState({ eaCron: !s.eaCron }),
       eaIsKinsta: op && provider === 'kinsta' && !!real.site.provider_site_id,
       eaLinkLabel: s.eaLinking ? 'Checking Kinsta…' : 'Check Kinsta for environments',
       eaLink: () => this.linkHostEnvs(), eaLinkMsg: s.eaLinkMsg || '', eaHasLinkMsg: !!s.eaLinkMsg,
-      eaSubmitLabel: where === 'kinsta' ? 'Create staging' : s.eaBusy ? 'Adding…' : 'Add environment',
+      eaFootNote: where === 'external' ? 'Connects immediately and syncs to the CLI.' : 'Runs in the jobs dock.',
+      eaSubmitLabel: where === 'kinsta' ? 'Create staging' : where === 'external' ? (s.eaBusy ? 'Connecting…' : 'Connect server') : (s.eaBusy ? 'Adding…' : 'Add environment'),
       eaClose: () => this.setState({ eaOpen: false }),
       eaSubmit: () => this.submitAddEnv()
     };

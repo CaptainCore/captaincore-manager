@@ -541,7 +541,10 @@ Object.assign(Component.prototype, {
   loadKinstaBackups(force) {
     const real = this._detail;
     const env = this.state.env;
-    if (!real || !env || !real.site || real.site.provider !== 'kinsta') return;
+    if (!real || !env || !real.site) return;
+    const envRow = real.envs && real.envs.find(e => e.environment === env);
+    const host = (envRow && envRow.host) || real.site.provider || '';
+    if (host !== 'kinsta') return;
     const key = this.kbKey(real, env);
     real.kb = real.kb || {};
     if (real.kb[key] && !force && (real.kb[key].loading || real.kb[key].data)) return;
@@ -616,7 +619,10 @@ Object.assign(Component.prototype, {
 
   computeKinstaBackups(real, s) {
     const off = { kbShow: false, kbRows: [] };
-    if (!real || !real.site || real.site.provider !== 'kinsta' || !s.env) return off;
+    if (!real || !real.site || !s.env) return off;
+    const envRow = real.envs && real.envs.find(e => e.environment === s.env);
+    const host = (envRow && envRow.host) || real.site.provider || '';
+    if (host !== 'kinsta') return off;
     const env = s.env;
     const st = (real.kb || {})[this.kbKey(real, env)];
     if (!st) { setTimeout(() => this.loadKinstaBackups(), 0); return { ...off, kbShow: true, kbTitle: 'Kinsta backups · ' + env, kbLoading: true, kbSub: '' }; }

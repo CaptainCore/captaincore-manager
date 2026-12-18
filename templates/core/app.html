@@ -10614,9 +10614,39 @@ button.ccc-edited:hover{color:var(--ink)}
             </div>
           </div>
           </sc-if>
+          <sc-if value="{{ eaExternal }}" hint-placeholder-val="{{ false }}">
+            <span style="font:600 var(--fs-13) var(--sans)">Connect an external server over SSH</span>
+            <label style="display:flex;flex-direction:column;gap:6px;font:500 var(--fs-125) var(--sans);color:var(--ink-dim)">Environment name
+              <input value="{{ eaExtName }}" onInput="{{ onEaExtName }}" placeholder="Realtime, GameServer, Worker" style="height:36px;border:1px solid var(--rule);border-radius:9px;background:var(--paper);color:var(--ink);font:400 var(--fs-14) var(--sans);padding:0 11px;outline:none">
+              <span class="cc-meta" style="font-weight:400">One word of letters and digits (no spaces).</span></label>
+            <div style="display:grid;grid-template-columns:1fr 96px;gap:10px">
+              <label style="display:flex;flex-direction:column;gap:6px;font:500 var(--fs-125) var(--sans);color:var(--ink-dim)">Server address
+                <input value="{{ eaExtAddr }}" onInput="{{ onEaExtAddr }}" placeholder="203.0.113.10 or server.example.com" style="height:36px;border:1px solid var(--rule);border-radius:9px;background:var(--paper);color:var(--ink);font:400 var(--fs-13) var(--mono);padding:0 11px;outline:none"></label>
+              <label style="display:flex;flex-direction:column;gap:6px;font:500 var(--fs-125) var(--sans);color:var(--ink-dim)">Port
+                <input value="{{ eaExtPort }}" onInput="{{ onEaExtPort }}" placeholder="22" style="height:36px;border:1px solid var(--rule);border-radius:9px;background:var(--paper);color:var(--ink);font:400 var(--fs-13) var(--mono);padding:0 11px;outline:none"></label>
+            </div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+              <label style="display:flex;flex-direction:column;gap:6px;font:500 var(--fs-125) var(--sans);color:var(--ink-dim)">SSH username
+                <input value="{{ eaExtUser }}" onInput="{{ onEaExtUser }}" placeholder="root" style="height:36px;border:1px solid var(--rule);border-radius:9px;background:var(--paper);color:var(--ink);font:400 var(--fs-13) var(--mono);padding:0 11px;outline:none"></label>
+              <label style="display:flex;flex-direction:column;gap:6px;font:500 var(--fs-125) var(--sans);color:var(--ink-dim)">Password (optional)
+                <input type="password" value="{{ eaExtPass }}" onInput="{{ onEaExtPass }}" placeholder="Leave blank for SSH key" style="height:36px;border:1px solid var(--rule);border-radius:9px;background:var(--paper);color:var(--ink);font:400 var(--fs-13) var(--mono);padding:0 11px;outline:none"></label>
+            </div>
+            <label style="display:flex;flex-direction:column;gap:6px;font:500 var(--fs-125) var(--sans);color:var(--ink-dim)">Directory to back up
+              <input value="{{ eaExtDir }}" onInput="{{ onEaExtDir }}" placeholder="/var/lib/my-app" style="height:36px;border:1px solid var(--rule);border-radius:9px;background:var(--paper);color:var(--ink);font:400 var(--fs-13) var(--mono);padding:0 11px;outline:none">
+              <span class="cc-meta" style="font-weight:400">Absolute path on the server. Nightly restic backups snapshot this folder.</span></label>
+            <label style="display:flex;flex-direction:column;gap:6px;font:500 var(--fs-125) var(--sans);color:var(--ink-dim)">URL (optional)
+              <input value="{{ eaExtUrl }}" onInput="{{ onEaExtUrl }}" placeholder="https://play.example.com" style="height:36px;border:1px solid var(--rule);border-radius:9px;background:var(--paper);color:var(--ink);font:400 var(--fs-13) var(--mono);padding:0 11px;outline:none"></label>
+            <div style="display:flex;flex-direction:column;gap:8px;border:1px solid var(--rule);border-radius:11px;padding:11px 13px;background:var(--panel)">
+              <div onClick="{{ eaExtPlainToggle }}" style="display:flex;align-items:center;gap:9px;cursor:pointer">
+                <span style="width:16px;height:16px;border:1.5px solid var(--rule);border-radius:4px;display:grid;place-items:center;background:{{ eaExtPlainBg }};color:white;font:700 10px var(--sans);flex:none">{{ eaExtPlainMark }}</span>
+                <span style="font:400 var(--fs-13) var(--sans)">Non-WordPress / files only (hide WP tabs and disable auto-updates)</span>
+              </div>
+              <span class="cc-meta">Add Anchor's SSH key to the server's authorized_keys so CaptainCore can connect and run nightly backups.</span>
+            </div>
+          </sc-if>
         </div>
         <div style="display:flex;align-items:center;gap:12px;padding:12px 18px;border-top:1px solid var(--rule);background:var(--panel)">
-          <span class="cc-meta">Runs in the jobs dock.</span>
+          <span class="cc-meta">{{ eaFootNote }}</span>
           <div style="flex:1"></div>
           <span onClick="{{ eaClose }}" class="cc-btn" style="border-color:transparent;background:transparent">Cancel</span>
           <span onClick="{{ eaSubmit }}" class="cc-btn primary" style="font-size:var(--fs-13);padding:7px 14px">{{ eaSubmitLabel }}</span>
